@@ -45,6 +45,8 @@ COMPASS_FLOOR = np.radians(0.5)
 COMPASS_SHARE = 2.0  # successive readings share errors
 FINE = 0.2  # motions closer than this share a score
 LOG_LEAVE_WALL = -4.0  # still pushing into the wall we were rubbing, yet passing through
+LOG_NO_WALL = -8.0  # stopped by a wall straight ahead that the picture does not show
+FACING, WALL_WITHIN = 0.9, 3 * 16.0  # cosine of how squarely the wall is faced, and how far ahead of the player it may show
 PLAYER_HALF_WIDTH = 16.0
 RISE = 2.0  # eye height change per frame: walking bob and stairs
 NOISE_FREE, NOISE_BUMP = 0.15, 5.0  # map units per frame
@@ -265,6 +267,7 @@ class Localizer:
                 self.map.add(self.bank[0].p, self.a0, z, sd)
             return self.pose
         near = min([float(z.min()), *(o["depth"] for o in percept.get("objects", ()))]) < 70  # monsters and barrels block the way too
+        self.view = None if any(o["depth"] < 70 for o in percept.get("objects", ())) else z
         fits, new = {}, []
         solid = np.concatenate(self.solid) if self.solid else np.zeros((0, 2))
         solid = self._still_there(solid[np.abs(solid - self.bank[0].p).max(1) < 60], z)
@@ -353,7 +356,19 @@ class Localizer:
         lost = fresh * (moved * (1 - keep)) ** 2
         P = g.P + np.diag([*(0.05**2 + 0.1 * lost), 1e-3, 1e-3])
         P[:2, :2] += self._timing(g, fields) * np.outer(keep, keep)
+        score += LOG_NO_WALL * sum(self._open_ahead(self.a0 + fields["h"] * TURN, wall) for wall in walls)
         new.append(replace(g, p=g.p + slid, P=P, score=score - cost, **dict(fields, v=fields["v"] * keep, walls=walls)))
+
+    def _open_ahead(self, heading, wall):
+        """Is the player facing a wall it is said to be held by, with nothing in the picture that close? Stairs look alike from every step, so pictures alone cannot tell climbing from standing."""
+        axis, way = wall
+        facing = (np.cos(heading), np.sin(heading))[axis] * way
+        if self.view is None or facing < FACING:
+            return False
+        rel = np.stack([self.view, self.view * WallMap.TANGENT], 1) @ rotation(heading).T
+        ahead, aside = rel[:, axis] * way, np.abs(rel[:, 1 - axis])
+        in_the_way = aside < PLAYER_HALF_WIDTH * np.maximum(ahead / WALL_WITHIN, 1.0)  # the columns that look at the wall's place
+        return in_the_way.sum() >= 4 and ahead[in_the_way].min() > WALL_WITHIN
 
     def _familiar(self, g):
         """Remembered pictures taken near here, looking the same way: the oldest, which has drifted least, and the nearest."""
