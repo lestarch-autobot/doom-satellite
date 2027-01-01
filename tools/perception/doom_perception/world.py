@@ -9,7 +9,7 @@ from .labels import COLUMN_X, FOCAL
 CELL, N = 16.0, 1024  # reaches 8192 units each way from the start, more than any level is across
 EDGE = 8  # cells along the border of the grid that the player must stay out of
 OFF = np.arctan((159.5 - COLUMN_X) / FOCAL)
-KEY_APART, KEY_TAKEN, KEY_SIGHTINGS, MAX_KEYS = 64.0, 24.0, 3, 8
+KEY_APART, KEY_TAKEN, KEY_SIGHTINGS, MAX_KEYS = 64.0, 36.0, 3, 8  # the game hands a key over from 36 units off
 KEY_GONE = 15  # pictures in a row with a clear near view of a key's place and no key in it, after which it is forgotten
 TAN = (159.5 - COLUMN_X) / FOCAL
 SEE_FREE, SEE_HIT = 900.0, 700.0
@@ -378,6 +378,12 @@ class World:
         self.no_key = (self.no_key + [xy.copy()])[-MAX_KEYS:]
         self.shut[:] = False
         self.stood[:] = False
+
+    def start_over(self):
+        """Nothing is left to go for: every door that stayed shut or was stood at, and every switch pressed, is worth another try."""
+        self.shut[:] = False
+        self.stood[:] = False
+        self.retry[:] = 0
 
     def pressed(self, xy):
         """Use was pressed on this wall. If it is a switch, try again later, waiting longer each time."""

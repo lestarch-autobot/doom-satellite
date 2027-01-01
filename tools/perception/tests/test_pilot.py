@@ -441,6 +441,54 @@ class Keys(unittest.TestCase):
         self.assertEqual((p.world.keys, p.stuck_doors, p.given_up), ([], [], []))
         self.assertNotEqual(p.goal_kind, "key")
 
+    def test_a_key_is_taken_from_as_far_off_as_the_game_hands_it_over(self):
+        for passed_at, taken in ((30.0, True), (40.0, False)):
+            w = World(0.0, 0.0)
+            w.mark(w.shut, (300.0, 100.0), radius=4)
+            for _ in range(KEY_SIGHTINGS):
+                w.see_key((200.0, 0.0))
+            self.assertEqual(w.take_key((200.0, passed_at)), taken)
+            self.assertEqual(bool(w.shut.any()), not taken)
+
+
+class NothingLeft(unittest.TestCase):
+    """The player stands in a closed room with nothing left to go for: its one door stayed shut and its switch has been pressed."""
+
+    def setUp(self):
+        self.p = pilot.Pilot((0.0, 0.0, 0.0))
+        self.door, self.switch = np.array([300.0, 100.0]), (0.0, 300.0)
+        self.p.world.mark(self.p.world.shut, self.door, radius=4)
+        self.p.world.update((290.0, 100.0, 0.0), np.full(len(COLUMN_X), 400.0), np.zeros(len(COLUMN_X), int))  # stood at the door
+        self.p.world.pressed(self.switch)
+        self.p.stuck_doors, self.p.given_up, self.p.spent = [self.door], [(self.door, 0)], {("door", 1, 2): 200}
+
+    def choose(self, t):
+        self.p.t = self.p.world.t = t
+        with unittest.mock.patch.object(World, "plan", return_value=([], [], [], lambda xy, within=0: None, lambda cell: [])):
+            self.p._choose((0.0, 0.0, 0.0))
+
+    def test_everything_written_off_is_tried_again_once_a_minute(self):
+        self.choose(pilot.START_OVER - 1)
+        self.assertTrue(self.p.world.shut.any() and self.p.world.been(self.door) and self.p.stuck_doors)
+        self.choose(pilot.START_OVER)
+        self.assertFalse(self.p.world.shut.any() or self.p.world.been(self.door))
+        self.assertFalse((self.p.world.retry > self.p.world.t).any())
+        self.assertEqual((self.p.stuck_doors, self.p.given_up, self.p.spent), ([], [], {}))
+        self.p.world.mark(self.p.world.shut, self.door, radius=4)  # it stays shut again
+        self.choose(2 * pilot.START_OVER - 1)
+        self.assertTrue(self.p.world.shut.any())
+        self.choose(2 * pilot.START_OVER)
+        self.assertFalse(self.p.world.shut.any())
+
+    def test_nothing_is_cleared_while_there_is_still_somewhere_to_go(self):
+        self.p.t = self.p.world.t = 10 * pilot.START_OVER
+        cell = self.p.world.cell((100.0, 0.0))
+        plan = ([(100.0, 5, cell)], [], [], lambda xy, within=0: None, lambda c: [np.array([100.0, 0.0])])
+        with unittest.mock.patch.object(World, "plan", return_value=plan):
+            self.p._choose((0.0, 0.0, 0.0))
+        self.assertEqual(self.p.goal_kind, "explore")
+        self.assertTrue(self.p.world.shut.any() and self.p.stuck_doors)
+
 
 class Motion(unittest.TestCase):
     """The filter's copy of the engine's movement rules."""
