@@ -8,13 +8,14 @@ from multiprocessing import connection
 import numpy as np
 
 from . import env as E
-from .labels import ENEMIES, RECORD, record, sprite_class
+from .labels import CLASSES, ENEMIES, RECORD, record, sprite_class
 
+IMP, HORIZON = CLASSES.index("imp"), 84  # the picture row at eye level
 MOVES = [(), (), (E.UP,), (E.UP, E.SHIFT), (E.DOWN,), (E.LEFT,), (E.RIGHT,), (E.UP, E.LEFT), (E.UP, E.RIGHT), (E.STRAFE_L,), (E.STRAFE_R,)]
 
 
 def collect(job):
-    wad, out, maps, frames, seed, shuffle, foreign, facing, swap, skills, enemies = job
+    wad, out, maps, frames, seed, shuffle, foreign, facing, swap, skills, enemies, far = job
     rng = np.random.default_rng(seed)
     env = E.DoomEnv(wad, maps[0] // 10, maps[0] % 10, 4)
     data = np.lib.format.open_memmap(out, "w+", RECORD, (frames,))
@@ -51,6 +52,9 @@ def collect(job):
             if enemies:  # turn to an enemy in view and stay while it wakes, walks, shoots and is shot
                 env.step()
                 foes = [s for s in env.sprites(12) if 0 <= sprite_class(s) < len(ENEMIES)]
+                if far:  # small, far imps, half of them with their feet above eye level: on a ledge
+                    high = rng.random() < 0.5
+                    foes = [s for s in foes if sprite_class(s) == IMP and far[0] <= s.depth < far[1] and (s.y2 < HORIZON or not high)]
                 if not foes:
                     continue
                 foe = foes[rng.integers(len(foes))]
@@ -92,11 +96,12 @@ def main():
     p.add_argument("--test-level", action="store_true", help="allow E1M1 of DOOM's own WAD, which is kept for testing")
     p.add_argument("--skills", type=int, nargs="+", default=[2, 3, 4, 5], choices=range(1, 6), help="each new game picks one; 4 is Ultra-Violence, 5 Nightmare")
     p.add_argument("--enemies", action="store_true", help="only spots with an enemy in view, watched for about two seconds of fighting")
+    p.add_argument("--far-imps", type=float, nargs=2, metavar=("FROM", "TO"), help="with --enemies: only imps this many units away, half of them on ledges")
     a = p.parse_args()
     if 11 in a.maps and not (a.test_level or a.foreign):
         raise SystemExit("E1M1 is the test level; --test-level makes pictures of it, which must not be trained on")
     a.out.mkdir(parents=True, exist_ok=True)
-    jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i, a.shuffle, a.foreign, a.facing, a.swap_switches, a.skills, a.enemies) for i in range(a.shards)]
+    jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i, a.shuffle, a.foreign, a.facing, a.swap_switches, a.skills, a.enemies, a.far_imps) for i in range(a.shards)]
     ctx, running, dropped = mp.get_context("spawn"), {}, 0
     while jobs or running:
         while jobs and len(running) < a.jobs:

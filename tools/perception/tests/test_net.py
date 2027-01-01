@@ -22,3 +22,16 @@ class SameNetwork(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_far_enemy_weighs_more_and_near_or_harmless_does_not():
+    from doom_perception.labels import OBJECT
+    from doom_perception.train import targets
+
+    objects = np.zeros((1, 3), OBJECT)
+    objects["cls"] = [[2, 2, 7]]
+    objects["depth"] = [[200, 700, 700]]
+    objects["cx"], objects["cy"], objects["w"], objects["h"] = [[40, 160, 280]], 80, 8, 10
+    weight = targets(objects, 4.0)[1]
+    assert weight[0, 2, 20, 10] == 1 and weight[0, 2, 20, 40] == 4 and weight[0, 7, 20, 70] == 1
+    assert (targets(objects)[1] == 1).all()

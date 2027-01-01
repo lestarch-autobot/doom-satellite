@@ -74,6 +74,8 @@ python -m doom_perception.train --data data/train --wad $WAD --out data/net.pt -
 # fights at Ultra-Violence and Nightmare, for the next round; not in net.pt yet
 $D --wad $WAD --out data/train/i --frames 80000 --shards 32 --seed 901 --skills 4 5 --enemies
 $D --wad $WAD --out data/train/j --frames 20000 --shards 8 --seed 902 --skills 4 5 --enemies --shuffle
+# small, far imps, half of them on ledges; train with --far-weight 4 so a missed far enemy costs more
+$D --wad $WAD --out data/train/k --frames 40000 --shards 16 --seed 903 --skills 3 4 --enemies --far-imps 300 900
 
 $D --wad $WAD --out data/test --maps 11 --test-level --frames 6000 --shards 6 --seed 501              # E1M1
 python -m doom_perception.evaluate --data data/test --wad $WAD --weights data/net.pt
