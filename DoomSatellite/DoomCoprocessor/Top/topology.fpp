@@ -44,6 +44,7 @@ module DoomCoprocessor {
       rateGroup1Hz
       frameAdapter
       frameReader
+      keyBridge
     }
 
     # No telemetry connections: DoomFlight's TlmPacketizer only knows its own channels, so remote channels sent over
@@ -75,7 +76,8 @@ module DoomCoprocessor {
       frameAdapter.frameOut         -> frameReader.frameIn
       frameAdapter.paletteOut       -> frameReader.paletteIn
 
-      # Viewer keys to DoomFlight: serial ports cross the hub by index (DoomFlight: hub.serialOut[0..1] -> doom.key*In)
+      # Viewer and player keys to DoomFlight: serial ports cross the hub by index (DoomFlight: hub.serialOut[0..1] ->
+      # keyWatchdog -> doom.key*In)
       keyBridge.keyDownOut -> hub.serialIn[0]
       keyBridge.keyUpOut   -> hub.serialIn[1]
     }

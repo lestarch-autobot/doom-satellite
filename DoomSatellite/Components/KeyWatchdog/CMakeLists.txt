@@ -1,0 +1,19 @@
+register_fprime_library(
+    AUTOCODER_INPUTS
+        "${CMAKE_CURRENT_LIST_DIR}/KeyWatchdog.fpp"
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/KeyWatchdog.cpp"
+    HEADERS
+        "${CMAKE_CURRENT_LIST_DIR}/KeyWatchdog.hpp"
+)
+
+register_fprime_ut(
+    AUTOCODER_INPUTS
+        "${CMAKE_CURRENT_LIST_DIR}/KeyWatchdog.fpp"
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/test/ut/KeyWatchdogTester.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/test/ut/KeyWatchdogTestMain.cpp"
+    HEADERS
+        "${CMAKE_CURRENT_LIST_DIR}/test/ut/KeyWatchdogTester.hpp"
+    UT_AUTO_HELPERS
+)

@@ -12,7 +12,8 @@ Two frame sources:
 Keyboard: W/A/S/D and the arrows move and turn, Space uses, Ctrl fires, Shift runs, Tab toggles the automap, Esc and
 Enter drive the menu, Y/N answer prompts, 1-7 select weapons. Presses and releases go to Components.DoomKeyBridge on
 DoomCoprocessor as ``DKEY`` datagrams (``--keys host:port``), which forwards them over the hub to the engine's
-keyDownIn / keyUpIn ports.
+keyDownIn / keyUpIn ports. The press of every held key is sent again several times a second: the bridge releases the
+held keys of a sender it has not heard from for a second, so a viewer that dies does not leave a key down.
 
 Example: ``DISPLAY=:1 doom-satellite-view --scale 3 --keys 127.0.0.1:50602``
 """
@@ -175,6 +176,9 @@ class KeySender:
     """Tk key events -> DKEY datagrams, with X autorepeat filtered out (a repeat is a release+press pair in one tick)"""
 
     RELEASE_DELAY_MS = 25
+    # Held keys are sent again this often; DoomKeyBridge releases them after SENDER_TIMEOUT_SECONDS (1 s) of silence,
+    # so three repeats in a row can be late or lost before a held key drops
+    REPEAT_MS = 250
 
     def __init__(self, root, target):
         host, _, port = target.rpartition(":")
@@ -187,6 +191,12 @@ class KeySender:
         root.bind("<KeyPress>", self.on_press)
         root.bind("<KeyRelease>", self.on_release)
         root.bind("<FocusOut>", self.release_all)
+        root.after(self.REPEAT_MS, self.repeat)
+
+    def repeat(self):
+        for code in self.down:
+            self.send(True, code)
+        self.root.after(self.REPEAT_MS, self.repeat)
 
     def send(self, pressed, code):
         try:

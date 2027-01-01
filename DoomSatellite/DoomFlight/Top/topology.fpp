@@ -60,6 +60,7 @@ module DoomFlight {
     instance frameRepeater
     instance frameAdapter
     instance engineProfiler
+    instance keyWatchdog
 
   # ----------------------------------------------------------------------
   # Pattern graph specifiers
@@ -125,9 +126,12 @@ module DoomFlight {
     }
 
     connections HubKeys {
-      # Key events from the coprocessor (viewer keyboard -> DoomKeyBridge -> hub) into the engine's input queue
-      hub.serialOut[0] -> DoomSubtopology.doom.keyDownIn
-      hub.serialOut[1] -> DoomSubtopology.doom.keyUpIn
+      # Key events from the coprocessor (viewer or player -> DoomKeyBridge -> hub) into the engine's input queue,
+      # through keyWatchdog: a held key that keyBridge stops repeating is released
+      hub.serialOut[0]       -> keyWatchdog.keyDownIn
+      hub.serialOut[1]       -> keyWatchdog.keyUpIn
+      keyWatchdog.keyDownOut -> DoomSubtopology.doom.keyDownIn
+      keyWatchdog.keyUpOut   -> DoomSubtopology.doom.keyUpIn
     }
 
     connections HubTelemetry {
@@ -180,6 +184,7 @@ module DoomFlight {
       # High rate (10Hz) rate group
       rateGroupDriver.CycleOut[Ports_RateGroups.rateGroup10Hz] -> rateGroup10Hz.CycleIn
       rateGroup10Hz.RateGroupMemberOut[0] -> comDriver.schedIn
+      rateGroup10Hz.RateGroupMemberOut[1] -> keyWatchdog.schedIn
 
       # Slow rate (1Hz) rate group
       rateGroupDriver.CycleOut[Ports_RateGroups.rateGroup1Hz] -> rateGroup1Hz.CycleIn

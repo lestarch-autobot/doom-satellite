@@ -164,6 +164,12 @@ telemetry packets DoomFlightPackets {
     frameStreamer.PickupMaxUs
   }
 
+  packet KeyWatchdog id 0x103 group 1 {
+    keyWatchdog.KeysHeld
+    keyWatchdog.KeyTimeouts
+    keyWatchdog.KeyRepeats
+  }
+
   packet DoomPalette id 0x101 group 1 {
     DoomSubtopology.frameTlmProcessor.PaletteOut
   }
