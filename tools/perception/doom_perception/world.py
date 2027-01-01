@@ -35,6 +35,7 @@ class World:
         self.shut = np.zeros((N, N), bool)  # supposed doors that never opened
         self.barrels = []
         self.used = np.zeros((N, N), bool)  # doorways the player has walked through
+        self.stood = np.zeros((N, N), bool)  # where the player has stood since it last picked up a key
         self.keys = []  # keys seen lying about and not yet picked up: place and number of sightings
 
     def cell(self, xy):
@@ -73,7 +74,7 @@ class World:
         )
         self.odds[tuple(here)] = -3
         self.felt.pop(tuple(here), None)
-        self.visited[tuple(here)] = True
+        self.visited[tuple(here)] = self.stood[tuple(here)] = True
         for c, (_, until) in self.felt.items():
             if self.t < until:
                 self.odds[c] = 4
@@ -244,19 +245,21 @@ class World:
     def take_key(self, xy):
         """The player is standing at this place: any key here is now carried. True if there was one.
 
-        The picture does not say which door a key fits, so every door that stayed shut is worth another try.
+        The picture does not say which door a key fits, so every door that stayed shut is worth another try,
+        and so is every door the player stood at without going through.
         """
         left = [k for k in self.keys if np.hypot(*(k[0] - xy)) >= KEY_TAKEN or k[1] < KEY_SIGHTINGS]
         if len(left) == len(self.keys):
             return False
         self.keys = left
         self.shut[:] = False
+        self.stood[:] = False
         return True
 
     def been(self, xy):
         """Has the player stood here, such as in this doorway, or gone through the door it belongs to?"""
         c = self.cell(xy)
-        return self.used[tuple(c)] or self.visited[c[0] - 1 : c[0] + 2, c[1] - 1 : c[1] + 2].any()
+        return bool(self.used[tuple(c)] or self.stood[c[0] - 1 : c[0] + 2, c[1] - 1 : c[1] + 2].any())
 
     def landmarks(self, kinds, votes, dropped):
         """Centres of map features that have been seen often enough. The network mixes up similar kinds, so they are counted together."""

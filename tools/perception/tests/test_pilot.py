@@ -150,6 +150,20 @@ class Keys(unittest.TestCase):
         self.assertEqual(len(w.keys), 1)
         np.testing.assert_allclose(w.keys[0][0], (200.0, 0.0))
 
+    def test_a_door_stood_at_before_the_key_is_offered_again_after_it(self):
+        w, door = World(0.0, 0.0), (300.0, 0.0)
+        w.update((290.0, 0.0, 0.0), np.full(len(COLUMN_X), 400.0), np.zeros(len(COLUMN_X), int))
+        self.assertTrue(w.been(door))
+        for _ in range(3):
+            w.see_key((0.0, 200.0))
+        self.assertTrue(w.take_key((0.0, 200.0)))
+        self.assertFalse(w.been(door))
+        w.update((290.0, 0.0, 0.0), np.full(len(COLUMN_X), 400.0), np.zeros(len(COLUMN_X), int))  # stood at again
+        self.assertTrue(w.been(door))
+        w.stood[:] = False
+        w.mark(w.used, door, radius=4)  # walked through: done with
+        self.assertTrue(w.been(door))
+
     def test_the_list_of_keys_is_bounded(self):
         w = World(0.0, 0.0)
         for i in range(50):
