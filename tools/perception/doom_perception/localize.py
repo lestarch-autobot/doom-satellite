@@ -48,6 +48,7 @@ LOG_LEAVE_WALL = -4.0  # still pushing into the wall we were rubbing, yet passin
 PLAYER_HALF_WIDTH = 16.0
 RISE = 2.0  # eye height change per frame: walking bob and stairs
 NOISE_FREE, NOISE_BUMP = 0.15, 5.0  # map units per frame
+PUSHED = 1.0  # map units per frame a blow may add to the speed the keys give
 TIMING = 0.45  # tics of doubt about when a key press or release took effect
 NOISE_SPEED = 1e-6  # the keys fix the speed exactly unless something was hit
 LOG_FALL, LOG_FALLING, LOG_LAND = -4.0, -0.3, -1.4  # stepping off a ledge, still in the air, back on the ground
@@ -128,6 +129,7 @@ class Guess:
     air: bool = False  # off the ground: the engine applies neither thrust nor friction
     score: float = 0.0
     lag: tuple = (0, 0)  # how late the newest key change was, and the frame it took effect on
+    held: bool = False  # the picture's motion was cut back to what a player can do
 
 
 class Localizer:
@@ -265,6 +267,8 @@ class Localizer:
                 self.map.add(self.bank[0].p, self.a0, z, sd)
             return self.pose
         near = min([float(z.min()), *(o["depth"] for o in percept.get("objects", ()))]) < 70  # monsters and barrels block the way too
+        walls = np.clip(percept["wall"], 8, 4000)
+        walls = np.stack([walls, walls * WallMap.TANGENT], 1)  # where the picture shows walls, from the player
         fits, new = {}, []
         solid = np.concatenate(self.solid) if self.solid else np.zeros((0, 2))
         solid = self._still_there(solid[np.abs(solid - self.bank[0].p).max(1) < 60], z)
@@ -287,7 +291,11 @@ class Localizer:
                 first = self._exact(fits, img, depth, h - g.h, local)
                 score = g.score + lp
                 hit = self._touches(solid, g.p, moved)
-                new += self._fuse(g, R, moved, n, fields, score + (LOG_THROUGH_WALL if hit else 0), score, m, H, cost, first, near or hit)
+                bumped = self._fuse(g, R, moved, n, fields, score + (LOG_THROUGH_WALL if hit else 0), score, m, H, cost, first, near or hit, walls)
+                if bumped[-1].held:  # the picture asked for more than that: score the motion kept, not the one it asked for
+                    kept = self._exact(fits, img, depth, h - g.h, R.T @ (bumped[-1].p - g.p))
+                    bumped[-1] = replace(bumped[-1], score=bumped[-1].score + cost - kept, held=False)
+                new += bumped
                 if fields["air"] or np.abs(moved).max() < 0.5:
                     continue
                 for keep in (np.array([1.0, 0.0]), np.array([0.0, 1.0])):  # most walls run along the map axes: one direction stops
@@ -413,7 +421,7 @@ class Localizer:
         self.prev = (img, gx, gy)
 
     @staticmethod
-    def _fuse(g, R, moved, n, fields, free_score, score, m, H, cost, first, near):
+    def _fuse(g, R, moved, n, fields, free_score, score, m, H, cost, first, near, walls):
         """Two outcomes: the player moved exactly as the rules say, or something got in the way and the picture has to tell."""
         f = 1.0 if fields["air"] else FRICTION**n
         F = np.block([[np.eye(2), n * np.eye(2)], [np.zeros((2, 2)), f * np.eye(2)]])
@@ -427,13 +435,23 @@ class Localizer:
         info = R @ H @ R.T
         cov = np.linalg.inv(info + np.linalg.inv(S))
         d = cov @ (info @ (R @ m) + np.linalg.solve(S, 0.7 * moved))
+        # A door that opens in the player's face looks like a run forward. Faster than its keys make it, a player goes only
+        # where the picture shows room: down stairs it is in the air and keeps its speed, which the rules above do not know.
+        far, reach = np.hypot(*d), (np.hypot(*fields["free"]) / f + PUSHED) * n  # on the keys' speed, so that no push builds on the last
+        if far > reach:
+            ahead = walls @ (R.T @ d / far)
+            in_the_way = (ahead > 0) & (np.abs(walls @ (R.T @ np.array([-d[1], d[0]]) / far)) < PLAYER_HALF_WIDTH)
+            reach = max(reach, ahead[in_the_way].min(initial=np.inf) - PLAYER_HALF_WIDTH)
+        held = far > reach
+        if held:
+            d = d * reach / far
         P = g.P.copy()
         P[:2, 2:] = P[2:, :2] = 0
         P[:2, :2] += cov + Localizer._timing(g, fields)
         P[2:, 2:] = cov * (f / n) ** 2 + 0.5 * np.eye(2)
         gap = d - 0.7 * moved
         penalty = (LOG_BUMP_NEAR if near else LOG_BUMP_FAR) - 0.5 * gap @ np.linalg.solve(S, gap)
-        out.append(Guess(p=g.p + d, P=P, score=score - cost + penalty, **dict(fields, v=d / n * FRICTION)))
+        out.append(Guess(p=g.p + d, P=P, score=score - cost + penalty, held=held, **dict(fields, v=d / n * FRICTION)))
         return out
 
     def _compass(self, g, square, sd):
