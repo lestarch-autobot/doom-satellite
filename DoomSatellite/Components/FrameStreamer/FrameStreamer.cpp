@@ -41,7 +41,6 @@ FrameStreamer::FrameStreamer(const char* const compName)
       m_enabled(false),
       m_linkUp(nullptr),
       m_framesLinkDown(0),
-      m_captured(0),
       m_seq(0),
       m_framesSent(0),
       m_framesSkipped(0),
@@ -60,7 +59,7 @@ FrameStreamer::FrameStreamer(const char* const compName)
       m_copyTimeMaxUs(0),
       m_kicksDropped(0),
       m_replaySuppressed(0),
-      m_publishTick(0),
+      m_countedTick(0),
       m_publishCycles(0),
       m_publishThreads(),
       m_pickupSumUs(0),
@@ -103,24 +102,31 @@ void FrameStreamer::configure(U8* slot0, U8* slot1, const char* address, U16 por
 // ----------------------------------------------------------------------
 
 void FrameStreamer::capture(const U8* pixels, const U8* bgra) {
+    // The sequence number counts engine ticks that drew a frame, sent or not: doomgeneric_Tick runs exactly one game
+    // tic (singletics) and draws once, so a receiver reads the game tics between two frames off the difference of
+    // their numbers. A screen wipe draws its ~40 frames inside one tick, with no game tic between them, so they
+    // share that tick's number; the engine then replays the wipe from its own buffer without ticking or drawing.
+    const U32 tick = engine_hooks_tick_seq();
+    const bool firstOfTick = (tick != this->m_countedTick);
+    if (firstOfTick) {
+        this->m_countedTick = tick;
+        this->m_seq++;
+    }
     if (!this->m_enabled || (pixels == nullptr) || (bgra == nullptr) || (this->m_slots[0].pixels == nullptr)) {
         return;
     }
-    this->m_captured++;
-    const U8 divisor = (this->m_divisor == 0) ? 1 : this->m_divisor;
-    if ((this->m_captured % divisor) != 0) {
-        return;
-    }
-    // A screen wipe draws ~40 frames a millisecond or two apart inside one engine tick, and after a stall the rate
-    // group replays its queued cycles back-to-back; in both cases this thread runs at a priority above the streamer,
-    // so every frame but the last would be superseded unseen. Publish one frame per tick and none from catch-up
-    // ticks; count the rest as replay.
-    const U32 tick = engine_hooks_tick_seq();
-    if (((this->m_publishCycles != 0) && (tick == this->m_publishTick)) || (engine_hooks_tick_is_catchup() != 0)) {
+    // The wipe frames come a millisecond or two apart, and after a stall the rate group replays its queued cycles
+    // back-to-back; in both cases this thread runs at a priority above the streamer, so every frame but the last
+    // would be superseded unseen. Publish the first frame of a tick and none from catch-up ticks; count the rest as
+    // replay.
+    if (!firstOfTick || (engine_hooks_tick_is_catchup() != 0)) {
         this->m_replaySuppressed++;
         return;
     }
-    this->m_publishTick = tick;
+    const U8 divisor = (this->m_divisor == 0) ? 1 : this->m_divisor;
+    if ((this->m_seq % divisor) != 0) {
+        return;
+    }
 
     Os::RawTime start;
     (void)start.now();
@@ -146,7 +152,6 @@ void FrameStreamer::capture(const U8* pixels, const U8* bgra) {
         slot.palette[(3 * i) + 1] = bgra[(4 * i) + 1];
         slot.palette[(3 * i) + 2] = bgra[(4 * i) + 0];
     }
-    this->m_seq++;
     slot.seq = this->m_seq;
 
     this->m_lock.lock();
