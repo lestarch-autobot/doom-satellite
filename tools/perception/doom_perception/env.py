@@ -70,6 +70,7 @@ class DoomEnv:
         self.masks = view("env_masks", C.c_ubyte, (VIEW_H, W))
         self.wall_depth = view("env_wall_depth", C.c_float, (W,))
         self.block_depth = view("env_block_depth", C.c_float, (W,))
+        self.drop_depth = view("env_drop_depth", C.c_float, (W,))
         self.wall_kind = view("env_wall_kind", C.c_ubyte, (W,))
         self.block_kind = view("env_block_kind", C.c_ubyte, (W,))
         self.slime = view("env_slime", C.c_ubyte, (42, 80))

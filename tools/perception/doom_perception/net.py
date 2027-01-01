@@ -53,6 +53,8 @@ class Perception(nn.Module):
         # Heading relative to the level's right-angled walls, as a direction four times as fast, and how sure it is.
         self.compass = nn.Sequential(nn.Conv1d(192, 16, 1), nn.ReLU(True), nn.Flatten(), nn.Linear(16 * COLUMNS, 64), nn.ReLU(True), nn.Linear(64, 3))
         self.slime = nn.Sequential(block(c, 16), nn.Conv2d(16, 1, 1))
+        # Per column: is there a step down too tall to climb back up, and how far off. Reads the picture itself, not the wall features.
+        self.drop = nn.Sequential(nn.Conv2d(c, 16, 1), nn.ReLU(True), nn.Flatten(1, 2), nn.Conv1d(16 * GRID_H, 96, 1), nn.ReLU(True), nn.Conv1d(96, 96, 5, padding=2), nn.ReLU(True), nn.Conv1d(96, 2, 1))  # fmt: skip
         nn.init.constant_(self.objects[-1].bias[: len(CLASSES)], -5.0)
 
     def forward(self, x):
@@ -62,7 +64,7 @@ class Perception(nn.Module):
         b = self.fuse1(b + F.interpolate(self.up1(c), size=b.shape[-2:], mode="nearest"))
         a = a + F.interpolate(self.up0(b), size=a.shape[-2:], mode="nearest")
         features = self.columns[:-1](self.squash(a).flatten(1, 2))
-        return self.objects(a), self.columns[-1](features), self.compass(features), self.slime(a)[:, 0]
+        return self.objects(a), self.columns[-1](features), self.compass(features), self.slime(a)[:, 0], self.drop(a)
 
 
 def on_cpu(net):
@@ -81,7 +83,10 @@ class Perceiver:
     def __init__(self, weights, pal, device="cpu"):
         state = torch.load(weights, map_location=device, weights_only=True)
         self.net = Perception(len(state["stem.1.0.weight"])).to(device).eval()
-        self.net.load_state_dict(state)
+        missing, extra = self.net.load_state_dict(state, strict=False)
+        if extra or any(not k.startswith("drop.") for k in missing):
+            raise ValueError(f"{weights} is not a network for this code: missing {missing}, not expected {extra}")
+        self.drops = not missing  # networks trained before the drop output existed do not have it
         self.pal = torch.tensor(np.asarray(pal, np.float32) / 255, device=device)
         self.device = device
         if device == "cpu":
@@ -91,9 +96,12 @@ class Perceiver:
     def __call__(self, indexed, threshold=0.4):
         """`indexed` is the native palette-index frame (at least 168 x 320)."""
         x = self.pal[torch.as_tensor(np.array(indexed[:168]), device=self.device).long()].permute(2, 0, 1)[None]
-        obj, col, compass, slime = self.net(x)
+        obj, col, compass, slime, drop = self.net(x)
         out = decode(obj, col, threshold)[0]
         out["slime"] = slime[0].sigmoid().cpu().numpy()
+        if self.drops:
+            there, logz = drop[0].cpu().numpy()
+            out["drop"] = np.where(there > 0, np.exp(np.clip(logz, -4, 3) + 5.5), 0.0)
         c, s, logs = compass[0].tolist()
         out["square"], out["square_sd"] = float(np.arctan2(s, c)) / 4, float(np.exp(np.clip(logs, -5, 2))) / 4  # radians, modulo 90 degrees
         return out

@@ -17,11 +17,17 @@ def score(frames, see, threshold=0.4, near=800.0, batch=32):
     clean_false = clean = 0
     z_err, walls, blocks, right_type, turned = [], [], [], [], []
     kinds = np.zeros((len(WALL_KINDS), 3), int)
+    edges, edge_err = np.zeros(3, int), []  # found, missed, false
     for i in range(0, len(frames), batch):
         chunk = frames[i : i + batch]
         x = see.pal[torch.from_numpy(np.array(chunk["pixels"])).long().to(see.device)].permute(0, 3, 1, 2)
         with torch.inference_mode():
-            obj, col, compass, _ = see.net(x)
+            obj, col, compass, _, drop = see.net(x)
+        if "drop" in chunk.dtype.names and see.drops:
+            there, logz = drop.cpu().numpy().transpose(1, 0, 2)
+            t, p = (chunk["drop"] > 0) & (chunk["drop"] < near), there > 0
+            edges += (t & p).sum(), (t & ~p).sum(), (~t & p & (chunk["drop"] <= 0)).sum()
+            edge_err.append(np.abs(np.exp(logz[t & p] + 5.5) / chunk["drop"][t & p] - 1))
         facts = decode(obj, col, threshold)
         read = np.arctan2(*compass[:, :2].cpu().numpy().T[::-1]) / 4
         turned.append(np.abs((read - chunk["pose"][:, 2] + np.pi / 4) % (np.pi / 2) - np.pi / 4))
@@ -65,6 +71,8 @@ def score(frames, see, threshold=0.4, near=800.0, batch=32):
         "items found": items[0] / max(items[:2].sum(), 1), "false items per frame": items[2] / len(frames),
         "eye-level distance error, median": float(np.median(walls)), "p90": float(np.percentile(walls, 90)),
         "obstacle distance error, median": float(np.median(blocks)), "p90 ": float(np.percentile(blocks, 90)),
+        **({"drop columns found / correct": (round(edges[0] / max(edges[:2].sum(), 1), 3), round(edges[0] / max(edges[0] + edges[2], 1), 3)),
+            "drop distance error, median": float(np.median(np.concatenate(edge_err)))} if edge_err else {}),
         **{f"{WALL_KINDS[k]} columns found / correct": (round(kinds[k][0] / max(kinds[k][:2].sum(), 1), 3), round(kinds[k][0] / max(kinds[k][0] + kinds[k][2], 1), 3)) for k in range(1, 6)},
     }  # fmt: skip
 

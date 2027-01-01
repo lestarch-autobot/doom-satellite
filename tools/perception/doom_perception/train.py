@@ -38,7 +38,7 @@ def targets(objects):
     return heat, weight, reg, on
 
 
-def losses(obj, col, compass, slime, heat, weight, reg, on, wall, block, wall_kind, block_kind, real_look, real_things, angle, slime_area):
+def losses(obj, col, compass, slime, drop, heat, weight, reg, on, wall, block, wall_kind, block_kind, real_look, real_things, angle, slime_area, edge):
     n = len(CLASSES)
     p = obj[:, :n].sigmoid().clamp(1e-4, 1 - 1e-4)
     pos = (heat > 0.999).float()
@@ -71,6 +71,11 @@ def losses(obj, col, compass, slime, heat, weight, reg, on, wall, block, wall_ki
     bce = F.binary_cross_entropy_with_logits(slime, slime_area, reduction="none").mean((1, 2))
     parts.append((bce * real_look).sum() / real_look.sum().clamp(min=1))
     total = total + 4 * parts[-1]
+    there = (edge > 0).float()
+    bce = F.binary_cross_entropy_with_logits(drop[:, 0], there, pos_weight=torch.tensor(4.0, device=edge.device))
+    err = ((drop[:, 1] - (edge.clamp(min=1).log() - 5.5)).abs() * there).sum() / there.sum().clamp(min=1)
+    parts.append(bce + err)
+    total = total + 2 * parts[-1]
     return total, parts
 
 
@@ -87,7 +92,7 @@ class Frames(torch.utils.data.IterableDataset):
             r = np.stack([(d := data[rng.integers(len(data))])[rng.integers(len(d))] for _ in range(self.batch)])
             flip = rng.random(self.batch) < 0.5
             r["pixels"][flip] = r["pixels"][flip][:, :, ::-1]
-            for f in ("wall", "block", "wall_kind", "block_kind"):
+            for f in ("wall", "block", "wall_kind", "block_kind", "drop"):
                 r[f][flip] = r[f][flip][:, ::-1]
             r["slime"][flip] = r["slime"][flip][:, :, ::-1]
             angle = r["pose"][:, 2] * np.where(flip, -1, 1)
@@ -98,7 +103,7 @@ class Frames(torch.utils.data.IterableDataset):
             mix = (hurt * rng.uniform(0.1, 0.6, self.batch))[:, None, None]
             pal = np.clip(pal * (1 - mix) + tint * mix, 0, 1).astype(np.float32)
             x = pal[np.arange(self.batch)[:, None, None], r["pixels"]].transpose(0, 3, 1, 2)
-            yield [torch.from_numpy(np.ascontiguousarray(a)) for a in (x, *targets(r["objects"]), r["wall"], r["block"], r["wall_kind"], r["block_kind"], r["real_look"], r["real_things"], angle.astype(np.float32), r["slime"].astype(np.float32) / 16)]
+            yield [torch.from_numpy(np.ascontiguousarray(a)) for a in (x, *targets(r["objects"]), r["wall"], r["block"], r["wall_kind"], r["block_kind"], r["real_look"], r["real_things"], angle.astype(np.float32), r["slime"].astype(np.float32) / 16, r["drop"])]
 
 
 def main():
@@ -113,6 +118,7 @@ def main():
     p.add_argument("--width", type=int, default=32, help="channels in the first layers; a wider network is slower")
     p.add_argument("--resume")
     p.add_argument("--slime-only", action="store_true", help="train the slime output and leave everything else as resumed")
+    p.add_argument("--drop-only", action="store_true", help="train the drop output and leave everything else as resumed")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = p.parse_args()
     net = Perception(a.width).to(a.device)
@@ -122,6 +128,10 @@ def main():
         net.eval()  # keeps the running averages of the shared layers as they are
         net.requires_grad_(False)
         net.slime.train().requires_grad_(True)
+    if a.drop_only:
+        net.eval()
+        net.requires_grad_(False)
+        net.drop.train().requires_grad_(True)
     opt = torch.optim.AdamW([q for q in net.parameters() if q.requires_grad], a.lr, weight_decay=0.01)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps + 1, pct_start=0.05 if a.resume else 0.1)
     pal = palette(a.wad).astype(np.float32) / 255
@@ -130,7 +140,7 @@ def main():
     for i, b in enumerate(loader):
         b = [t.to(a.device) for t in b]
         loss, parts = losses(*net(b[0]), *b[1:])
-        loss = 4 * parts[-1] if a.slime_only else loss
+        loss = 4 * parts[-2] if a.slime_only else 2 * parts[-1] if a.drop_only else loss
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
@@ -139,7 +149,7 @@ def main():
         v = np.array([loss.item(), *[q.item() for q in parts]])
         run = v if run is None else 0.98 * run + 0.02 * v
         if i % 100 == 0:
-            print(f"{i} {time.time() - start:.0f}s loss {run[0]:.3f} det {run[1]:.3f} reg {run[2]:.3f} wall {run[3]:.3f} block {run[4]:.3f} compass {np.degrees(run[5]):.2f} slime {run[6]:.4f}", flush=True)
+            print(f"{i} {time.time() - start:.0f}s loss {run[0]:.3f} det {run[1]:.3f} reg {run[2]:.3f} wall {run[3]:.3f} block {run[4]:.3f} compass {np.degrees(run[5]):.2f} slime {run[6]:.4f} drop {run[7]:.3f}", flush=True)
         if i % 1000 == 999:
             torch.save(net.state_dict(), a.out)
     torch.save(net.state_dict(), a.out)
