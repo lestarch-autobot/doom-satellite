@@ -53,7 +53,7 @@ def key_events(old, new):
 
 
 class DoomEnv:
-    def __init__(self, wad, episode=1, map_=1, skill=3, fps=30.0):
+    def __init__(self, wad, episode=1, map_=1, skill=3, fps=30.0, monsters=True):
         self._lib = lib = C.CDLL(os.environ.get("DOOMENV_LIB", str(_LIB)))
         lib.env_teleport.argtypes = [C.c_float] * 3
         self._ms, self._frames, self._held = 1000.0 / fps, 0, set()
@@ -63,6 +63,8 @@ class DoomEnv:
             fn.restype = C.POINTER(ctype)
             return np.ctypeslib.as_array(fn(), shape)
 
+        if not monsters:
+            lib.env_no_monsters()
         lib.env_init(str(wad).encode(), episode, map_, skill)
         self.pixels = view("env_pixels", C.c_ubyte, (H, W))
         self.masks = view("env_masks", C.c_ubyte, (VIEW_H, W))

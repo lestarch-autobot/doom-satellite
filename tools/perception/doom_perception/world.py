@@ -6,15 +6,16 @@ from skimage.graph import MCP_Geometric
 
 from .labels import COLUMN_X, FOCAL
 
-CELL, N = 16.0, 512
+CELL, N = 16.0, 1024  # reaches 8192 units each way from the start, more than any level is across
 OFF = np.arctan((159.5 - COLUMN_X) / FOCAL)
+KEY_APART, KEY_TAKEN, KEY_SIGHTINGS, MAX_KEYS = 64.0, 24.0, 3, 8
 TAN = (159.5 - COLUMN_X) / FOCAL
 SEE_FREE, SEE_HIT = 900.0, 700.0
 STEPS = np.arange(6.0, SEE_FREE, 8.0)
 DOOR, LOCKED, SWITCH, EXIT = 1, 2, 3, 4
 BLUR = 40.0  # map units
 BACK, SLIME = 60.0, 12.0  # extra cost of a doorway already used, and of each cell of damaging slime
-EYE, SUNK = 41.0, 24.0  # height of the player's eyes above the floor, and how far slime usually lies below it
+EYE, SUNK, DEEPEST = 41.0, 24.0, 96.0  # height of the player's eyes above the floor; how far slime lies below it: usually, and at most
 WADE = 200.0  # extra cost of a goal that lies in slime, so that everything else is tried first
 MIN_SHARE = 0.25  # share of the looks at a wall that must call it a door or switch before it counts as one
 
@@ -34,9 +35,12 @@ class World:
         self.shut = np.zeros((N, N), bool)  # supposed doors that never opened
         self.barrels = []
         self.used = np.zeros((N, N), bool)  # doorways the player has walked through
+        self.keys = []  # keys seen lying about and not yet picked up: place and number of sightings
 
     def cell(self, xy):
-        return np.floor((np.asarray(xy) - self.origin) / CELL).astype(int)
+        """Grid cell of a point. Points off the grid, or not numbers, get the nearest cell inside it, so no caller can index outside."""
+        c = np.nan_to_num((np.asarray(xy, float) - self.origin) / CELL, nan=N / 2, posinf=N, neginf=0)
+        return np.clip(np.floor(c), 2, N - 3).astype(int)
 
     def centre(self, c):
         return self.origin + (np.asarray(c) + 0.5) * CELL
@@ -81,12 +85,26 @@ class World:
         dirs = np.stack([np.cos(a) - TAN * np.sin(a), np.sin(a) + TAN * np.cos(a)], 1)
         wading = self.slime[tuple(self.cell((x, y)))] > 0.5
         wet = slime[rows] > 0.5
-        for here, drop, vote in ((wet, 0.0 if wading else SUNK, 0.3), (~wet, 0.0, -0.15)):
+        drop = 0.0 if wading else self._drop(wet, z0 := EYE * FOCAL / (4 * rows + 2 - 84), block)
+        for here, drop, vote in ((wet, drop, 0.3), (~wet, 0.0, -0.15)):
             z = (EYE + drop) * FOCAL / (4 * rows + 2 - 84)
             pts = np.array([x, y]) + dirs[None] * z[:, None, None]
-            seen = here & (z[:, None] < 350) & (z[:, None] < block[None] - 8)
+            seen = here & (z[:, None] < 350 * (1 + drop / EYE)) & (z[:, None] < block[None] - 8)
             self._add(self.slime, pts[seen], vote)
         np.clip(self.slime, -3, 3, self.slime)
+
+    @staticmethod
+    def _drop(wet, z0, block):
+        """How far below the player's floor the slime in view lies.
+
+        Slime in a pit looks the same as slime nearby on the level. Where it runs up to a wall, the wall's distance tells the two
+        apart; columns where it ends at a far bank instead would say deeper, so the shallow end of the answers is taken.
+        """
+        columns = np.flatnonzero(wet.any(0) & (block < 700))
+        if len(columns) < 3:
+            return SUNK
+        far = z0[wet[:, columns].argmax(0)]  # rows run from far to near
+        return float(np.clip(np.percentile(EYE * (block[columns] / far - 1), 20), 0, DEEPEST))
 
     def see_barrel(self, xy):
         for i, b in enumerate(self.barrels):
@@ -207,9 +225,33 @@ class World:
 
         return clusters, probes, reach, route
 
-    def mark(self, grid, xy, radius=1):
+    def mark(self, grid, xy, radius=1, value=True):
         c = self.cell(xy)
-        grid[c[0] - radius : c[0] + radius + 1, c[1] - radius : c[1] + radius + 1] = True
+        grid[max(c[0] - radius, 0) : c[0] + radius + 1, max(c[1] - radius, 0) : c[1] + radius + 1] = value
+
+    def see_key(self, xy):
+        """Remember a key seen lying at this place. Sightings close together are one key, placed at their average."""
+        xy = np.asarray(xy, float)
+        if not np.isfinite(xy).all():
+            return
+        for key in self.keys:
+            if np.hypot(*(key[0] - xy)) < KEY_APART:
+                key[1] = min(key[1] + 1, 30)
+                key[0] += (xy - key[0]) / key[1]
+                return
+        self.keys = (self.keys + [[xy.copy(), 1]])[-MAX_KEYS:]
+
+    def take_key(self, xy):
+        """The player is standing at this place: any key here is now carried. True if there was one.
+
+        The picture does not say which door a key fits, so every door that stayed shut is worth another try.
+        """
+        left = [k for k in self.keys if np.hypot(*(k[0] - xy)) >= KEY_TAKEN or k[1] < KEY_SIGHTINGS]
+        if len(left) == len(self.keys):
+            return False
+        self.keys = left
+        self.shut[:] = False
+        return True
 
     def been(self, xy):
         """Has the player stood here, such as in this doorway, or gone through the door it belongs to?"""

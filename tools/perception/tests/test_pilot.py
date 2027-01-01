@@ -5,7 +5,7 @@ import numpy as np
 from doom_perception import env, pilot
 from doom_perception.labels import COLUMN_X
 from doom_perception.localize import Localizer
-from doom_perception.world import World
+from doom_perception.world import CELL, MAX_KEYS, N, World
 
 SAFE = {env.UP, env.DOWN, env.LEFT, env.RIGHT, env.STRAFE_L, env.STRAFE_R, env.USE, env.FIRE, env.SHIFT}
 
@@ -113,6 +113,75 @@ class Map(unittest.TestCase):
         w = World(0.0, 0.0)
         w.see_slime((0.0, 0.0, 0.0), np.ones((42, 80)), np.full(len(COLUMN_X), 80.0))
         self.assertLessEqual(w.slime[tuple(w.cell((150.0, 0.0)))], 0)
+
+
+    def test_places_off_the_grid_or_not_numbers_never_index_outside_it(self):
+        w, n = World(0.0, 0.0), len(COLUMN_X)
+        for xy in ((1e6, -1e6), (-9000.0, 9000.0), (np.nan, 0.0), (np.inf, -np.inf)):
+            c = w.cell(xy)
+            self.assertTrue(((c >= 2) & (c < N - 2)).all())
+            w.mark(w.shut, xy, radius=4)
+            self.assertFalse(w.been(xy))
+        self.assertEqual(int(w.shut.sum()), 2 * 7 * 7 + 9 * 9)  # two corners, each a clipped square, and the middle
+        far = (N * CELL, N * CELL / 2 - 40, 0.0)  # beyond the edge, looking further out
+        w.update(far, np.full(n, 300.0), np.zeros(n, int))
+        w.see_slime(far, np.ones((42, 80)), np.full(n, 300.0))
+        w.plan(far)
+
+    def test_the_pilot_keeps_flying_when_it_leaves_the_grid(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        for step in range(60):
+            pose = (N * CELL / 2 - 200 + 10.0 * step, 0.0, 0.0)  # walks out over the edge
+            self.assertLessEqual(set(p.step(pose, view(150.0), dict(health=100, ammo=50, armor=0))), SAFE)
+
+
+class Keys(unittest.TestCase):
+    """A key lies 200 units ahead in an open room."""
+
+    KEY = dict(cls=pilot.KEY, depth=200.0, x=159.5, width=12.0)
+
+    def test_one_sighting_is_not_a_key_and_close_sightings_are_one_key(self):
+        w = World(0.0, 0.0)
+        w.see_key((200.0, 0.0))
+        self.assertFalse(w.take_key((200.0, 0.0)))
+        for x in (190.0, 210.0, 200.0):
+            w.see_key((x, 0.0))
+        w.see_key((np.nan, 0.0))
+        self.assertEqual(len(w.keys), 1)
+        np.testing.assert_allclose(w.keys[0][0], (200.0, 0.0))
+
+    def test_the_list_of_keys_is_bounded(self):
+        w = World(0.0, 0.0)
+        for i in range(50):
+            w.see_key((100.0 * i, 0.0))
+        self.assertEqual(len(w.keys), MAX_KEYS)
+
+    def test_goes_for_a_key_in_sight_before_anything_else(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        for _ in range(30):
+            keys = p.step((0.0, 0.0, 0.0), view(400.0, [self.KEY]), dict(health=100, ammo=50, armor=0))
+        self.assertEqual(p.goal_kind, "key")
+        np.testing.assert_allclose(p.goal, (200.0, 0.0), atol=1.0)
+        self.assertIn(env.UP, keys)
+
+    def test_a_far_key_is_not_placed(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        for _ in range(30):
+            p.step((0.0, 0.0, 0.0), view(900.0, [dict(self.KEY, depth=800.0)]), dict(health=100, ammo=50, armor=0))
+        self.assertEqual(p.world.keys, [])
+
+    def test_picking_the_key_up_reopens_doors_that_stayed_shut(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        for _ in range(30):
+            p.step((0.0, 0.0, 0.0), view(400.0, [self.KEY]), dict(health=100, ammo=50, armor=0))
+        p.world.mark(p.world.shut, (300.0, 100.0), radius=4)
+        p.stuck_doors, p.given_up = [np.array([300.0, 100.0])], [(np.array([300.0, 100.0]), p.t)]
+        p.step((150.0, 0.0, 0.0), view(400.0, [dict(self.KEY, depth=50.0)]), dict(health=100, ammo=50, armor=0))
+        self.assertTrue(p.world.shut.any())  # not there yet
+        p.step((195.0, 0.0, 0.0), view(400.0), dict(health=100, ammo=50, armor=0))
+        self.assertFalse(p.world.shut.any())
+        self.assertEqual((p.world.keys, p.stuck_doors, p.given_up), ([], [], []))
+        self.assertNotEqual(p.goal_kind, "key")
 
 
 class Motion(unittest.TestCase):

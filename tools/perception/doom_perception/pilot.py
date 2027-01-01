@@ -4,11 +4,12 @@ import numpy as np
 
 from .env import DOWN, FIRE, LEFT, RIGHT, SHIFT, STRAFE_L, STRAFE_R, UP, USE
 from .labels import COLUMNS
-from .world import CELL, DOOR, EXIT, LOCKED, OFF, SWITCH, World
+from .world import CELL, DOOR, EXIT, KEY_SIGHTINGS, LOCKED, OFF, SWITCH, World
 
 FIRE_DEG = 5.0
 ENGAGE_UNITS = 900.0
 OFF_LIMITS = -1
+KEY, KEY_SEEN_WITHIN = 11, 600.0  # object class, and how far off a key's place can be trusted
 BARREL, BLAST = 5, 128.0  # object class, and the damage of an exploding barrel, less one for each unit away
 CENTRE = slice(COLUMNS // 2 - 4, COLUMNS // 2 + 4)
 REACH = 48  # press Use this close; the engine reaches 64, but distances are read a little short
@@ -47,7 +48,11 @@ class Pilot:
         for o in percept["objects"]:
             if o["cls"] == BARREL and o["depth"] < 400:
                 self.world.see_barrel(self._place(pose, o))
+            if o["cls"] == KEY and o["depth"] < KEY_SEEN_WITHIN:
+                self.world.see_key(self._place(pose, o))
         self.track.append(np.array(pose[:2]))
+        if self.world.take_key(self.track[-1]):  # doors that would not open may open now
+            self.stuck_doors, self.given_up, self.path = [], [], []
         self._feel(pose)
         keys = self._fight(pose, percept, hud)
         if keys is None:
@@ -138,6 +143,10 @@ class Pilot:
                 r = reach(xy)
                 if r and (name == "switch" or not self.world.been(xy)):
                     options.append((r[0] + bonus, name, xy, r[1]))
+        for xy, sightings in self.world.keys:
+            r = reach(xy, within=2)
+            if r and sightings >= KEY_SIGHTINGS:
+                options.append((r[0] - 200, "key", xy, r[1]))
         for d, size, cell in clusters:
             options.append((d - min(size, 12), "explore", self.world.centre(cell), cell))
         for d, xy, cell in probes:
@@ -227,7 +236,7 @@ class Pilot:
             self.unstick_keys = set(
                 [(DOWN, LEFT), (DOWN, RIGHT), (UP, STRAFE_L), (UP, STRAFE_R), (STRAFE_L, LEFT), (STRAFE_R, RIGHT)][self.rng.integers(6)]
             )
-            c = self.world.cell(xy + 24 * np.array([np.cos(heading), np.sin(heading)]))
+            c = self.world.cell(xy + 24 * np.array([np.cos(heading), np.sin(heading)]))  # never at the edge of the grid
             self.world.penalty[c[0] - 1 : c[0] + 2, c[1] - 1 : c[1] + 2] += 8
             if self.goal is not None:
                 self.given_up = (self.given_up + [(self.goal, self.t)])[-12:]
@@ -251,7 +260,7 @@ class Pilot:
                 if self.at_door > 240:  # eight seconds and still shut: only a wall, or locked
                     self.world.mark(self.world.shut, self.goal, radius=2)
                     self.path, self.at_door = [], 0
-        if self.goal_kind == "probe" and remaining < 72:
+        if self.goal_kind == "probe" and remaining < 72 or self.goal_kind == "key" and remaining < 90:
             aim = self.goal
         error = wrap(np.arctan2(*(aim - xy)[::-1]) - heading)
         if self.goal_kind in ("switch", "probe") and remaining < 100:

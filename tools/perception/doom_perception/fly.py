@@ -40,10 +40,13 @@ class KeyLink:
             self.env.hold(self.queue.pop(0)[1])
 
 
+KINDS = ["", "explore", "probe", "door", "switch", "key", "lift"]
+
+
 def fly(job):
     a, map_, seed = job
     rng = np.random.default_rng(seed)
-    env = DoomEnv(a.wad, 1, map_, a.skill)
+    env = DoomEnv(a.wad, 1, map_, a.skill, monsters=not a.no_monsters)
     link, hud = KeyLink(env, rng), Hud(a.wad)
     for _ in range(45 + int(rng.integers(0, 40))):
         s = env.step()
@@ -67,7 +70,8 @@ def fly(job):
         pose = locate.update(env.pixels, percept) if locate else np.array([s.x, s.y, s.angle])
         numbers = hud.read(env.pixels)
         keys = pilot.step(pose, percept, numbers)
-        log.append((s.x, s.y, s.angle, *pose, s.health, s.ammo, s.kills, s.leveltime, sum(1 << (k & 15) for k in keys)))
+        log.append((s.x, s.y, s.angle, *pose, s.health, s.ammo, s.kills, s.leveltime, sum(1 << (k & 15) for k in keys), s.keys, s.z, s.sector_special,
+                    pilot.world.slime[tuple(pilot.world.cell(pose[:2]))], KINDS.index(pilot.goal_kind), *(pilot.goal if pilot.goal is not None else (0, 0))))  # fmt: skip
         if a.record:
             frames.append((env.pixels.copy(), sorted(keys), percept))
         if locate:
@@ -119,6 +123,7 @@ def main():
     p.add_argument("--out")
     p.add_argument("--record", action="store_true")
     p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--no-monsters", action="store_true", help="diagnosis only: an empty level, to look at the route alone")
     a = p.parse_args()
     fix_addresses()
     jobs, t = [(a, m, s) for m in a.maps for s in range(a.first_seed, a.first_seed + a.seeds)], time.time()

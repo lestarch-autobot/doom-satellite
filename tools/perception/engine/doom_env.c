@@ -227,15 +227,20 @@ static void label_slime(void) {
 
 const unsigned char* env_slime(void) { return &slime[0][0]; }
 
+static int no_monsters;
+// For diagnosis flights only: an empty level shows where the route fails without the fighting getting in the way.
+void env_no_monsters(void) { no_monsters = 1; }
+
 void env_init(const char* wad, int episode, int map, int skill) {
     static char e[4], m[4], k[4];
-    static char* argv[] = {"doom", "-iwad", 0, "-nosound", "-skill", k, "-warp", e, m, 0};
+    static char* argv[] = {"doom", "-iwad", 0, "-nosound", "-skill", k, "-warp", e, m, 0, 0};
+    if (no_monsters) argv[9] = "-nomonsters";
     argv[2] = strdup(wad);
     snprintf(e, sizeof e, "%d", episode);
     snprintf(m, sizeof m, "%d", map);
     snprintf(k, sizeof k, "%d", skill);
     singletics = true;  // one game tic per frame, as DoomEngine runs it on the Teensy
-    doomgeneric_Create(episode ? 9 : 4, argv);  // without a level it runs the demo loop, as the Teensy does at boot
+    doomgeneric_Create((episode ? 9 : 4) + (episode && no_monsters), argv);  // without a level it runs the demo loop, as the Teensy does at boot
 }
 
 void env_key(int pressed, int code) {
