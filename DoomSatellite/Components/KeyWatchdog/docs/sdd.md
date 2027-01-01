@@ -149,7 +149,8 @@ All three are written every cycle and emitted on change (`KeyWatchdog` packet in
 The unit tests drive the ports directly. `Threads.SenderAndRateGroupTogether` runs 20,000 rounds of key events on
 one thread against `schedIn` on another, on Linux, and checks 008 and that every key is up once the sender stops.
 
-Not verified, and to be done on the board before this firmware is merged:
+Not verified, and to be done on the board before this firmware is merged, by the steps of
+[first-flash-and-soak.md](../../../DoomFlight/docs/first-flash-and-soak.md):
 
 - The component has never run on the Teensy. The two-thread test uses Linux threads and `Os::Mutex` for POSIX, not
   the Zephyr tasks and mutex of DoomFlight.

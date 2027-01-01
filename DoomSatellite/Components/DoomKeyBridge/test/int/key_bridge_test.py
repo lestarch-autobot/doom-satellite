@@ -278,6 +278,58 @@ def test_orderly_stop_releases_the_held_keys(bridge, stop):
     assert "2 held key(s) released" in bridge.process.stdout.read()
 
 
+@pytest.mark.parametrize("gap", [0.0, 0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.3])
+@pytest.mark.parametrize("second", [signal.SIGTERM, signal.SIGINT])
+def test_second_signal_does_not_cut_the_stop_short(bridge, gap, second):
+    """SIGTERM and a second signal `gap` seconds later, all play keys held: every key-up leaves, exit status 0"""
+    for code in PLAY_KEYS:
+        bridge.send(1, code)
+    assert sorted(calls(bridge.collect(0.3))) == sorted(("down", code) for code in PLAY_KEYS)
+    bridge.process.send_signal(signal.SIGTERM)
+    time.sleep(gap)
+    bridge.process.send_signal(second)
+    assert sorted(calls(bridge.collect(0.9))) == sorted(("up", code) for code in PLAY_KEYS)
+    assert bridge.process.wait(timeout=10) == 0
+    output = bridge.process.stdout.read()
+    assert f"{len(PLAY_KEYS)} held key(s) released" in output and "Exiting..." in output
+    assert "KeyboardInterrupt" not in output
+
+
+def test_kill_ends_a_stop_in_progress(bridge):
+    """The signals are held during the stop, so SIGKILL must still end it"""
+    bridge.send(1, FORWARD)
+    assert calls(bridge.collect(0.3)) == [("down", FORWARD)]
+    bridge.process.send_signal(signal.SIGTERM)
+    bridge.process.send_signal(signal.SIGKILL)
+    assert bridge.process.wait(timeout=2) == -signal.SIGKILL
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+def test_signal_during_start_up_stops_in_order(stop):
+    """A signal at any time in the first 0.4 s ends the process by itself; once fsw_main.py runs, in order"""
+    if not FSW_MAIN.exists():
+        pytest.skip(f"{FSW_MAIN} not built")
+    results = []
+    for run in range(20):
+        process = subprocess.Popen([sys.executable, str(FSW_MAIN), "-a", "127.0.0.1", "-p", "9", "-u", "0",
+                                    "-k", "127.0.0.1:0", "-s", "none"], cwd=FSW_MAIN.parent,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(run * 0.02)
+        process.send_signal(stop)
+        try:
+            output, _ = process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            output = "still running\n" + process.communicate()[0]
+        # Until Python has run the first lines of fsw_main.py the signal has the action Python gives it (exit status
+        # -stop or 1); from "Hit Ctrl-C to quit" on the stop must be in order
+        bad = ("still running" in output or "KeyboardInterrupt" in output and process.returncode == 0
+               or "Hit Ctrl-C to quit" in output and process.returncode != 0)
+        results.append((run, process.returncode, bad))
+    assert [result for result in results if result[2]] == []
+    assert [result[1] for result in results[10:]] == [0] * 10
+
+
 @pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
 def test_exit_is_clean(stop):
     """Ten stops with each signal, half of them with a key held: exit status 0 every time, no crash in a destructor"""

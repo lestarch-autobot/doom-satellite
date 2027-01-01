@@ -55,6 +55,14 @@ thread, which owns the held keys, sends the key-up of each, closes its socket an
 it and then 0.1 s for the hub's UDP socket to send, which bounds the delay of a stop at 1.1 s. The time-out event is
 not raised for these releases.
 
+`fprime_py.hold_signals()` takes over SIGINT and SIGTERM as soon as the module is imported and keeps them to the end
+of the process: the first signal stops the rate groups, every later one is ignored, so a second signal cannot end
+the process between the stop and the key-ups. A signal that comes before the topology runs is kept and stops it at
+its first tick, and one during the imports at the top of `fsw_main.py` is noted by a Python handler instead of raising
+`KeyboardInterrupt` where Python would ignore it. Until Python reaches the first lines of `fsw_main.py` a signal has
+the action Python gives it; no key can be held then. A stop that hangs has to be ended with SIGKILL, and the keys
+are then left to `KeyWatchdog`.
+
 ### Coprocessor or link lost: KeyWatchdog
 
 The bridge cannot release anything when its own process is killed (SIGKILL, a crash), or the coprocessor's host or

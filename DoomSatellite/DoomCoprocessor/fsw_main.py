@@ -9,11 +9,31 @@ Usage (from the install tree, which holds fprime_py and the Python components):
 
 Supplies the fsw_main() entry point required by fprime-python-runner.
 """
-import argparse
-import os
-import sys
+import signal
 
-import fprime_py
+_early_stop = []
+
+
+def _note_early_stop(signum, frame):
+    """A signal during the imports below: note it and stop in order once the topology is set up.
+
+    An exception raised here can land inside an import, where Python reports it as ignored and carries on.
+    """
+    _early_stop.append(signum)
+
+
+signal.signal(signal.SIGINT, _note_early_stop)
+signal.signal(signal.SIGTERM, _note_early_stop)
+
+import argparse  # noqa: E402
+import os  # noqa: E402
+import sys  # noqa: E402
+
+import fprime_py  # noqa: E402
+
+# From here to the end of the process the deployment handles both signals: the first stops the topology, later ones
+# are ignored, so that a second signal cannot end the process before the keys are released and the topology torn down
+fprime_py.hold_signals()
 
 DEFAULT_REMOTE_ADDRESS = "192.168.11.2"
 DEFAULT_REMOTE_PORT = 50556
@@ -59,7 +79,9 @@ def fsw_main():
 
     print("Hit Ctrl-C to quit", flush=True)
     fprime_py.setup_topology(state)
-    # Blocks in the timer driving the rate groups; SIGINT/SIGTERM stop it
+    if _early_stop:
+        fprime_py.stop_topology()
+    # Blocks in the timer driving the rate groups; SIGINT/SIGTERM stop it, also one that came before this call
     fprime_py.run_topology()
     # Keys held in the engine stay down once this process is gone: release them while the hub link is still up
     bridge = sys.modules["DoomKeyBridge"].DoomKeyBridge.instance if "DoomKeyBridge" in sys.modules else None

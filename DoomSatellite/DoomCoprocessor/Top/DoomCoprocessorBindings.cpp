@@ -11,19 +11,38 @@
 
 namespace {
 
-//! Stop the topology on SIGINT/SIGTERM: Python signal handlers cannot run while the interpreter thread is blocked in
-//! runTopology, so the signals are handled here for the duration of the run
+//! Set by the first SIGINT/SIGTERM
+volatile std::sig_atomic_t stopSignalled = 0;
+
+//! Stop the topology on the first SIGINT/SIGTERM and take no action on later ones. Python signal handlers cannot run
+//! while the interpreter thread is blocked in runTopology, and the default actions would end the process before the
+//! held keys are released, so these stay in place from holdSignals to the end of the process. The stop request is
+//! kept by the timer: a signal before runTopology makes it return at its first tick
 void signalHandler(int signum) {
-    DoomCoprocessor::stopTopology();
+    if (stopSignalled == 0) {
+        stopSignalled = 1;
+        DoomCoprocessor::stopTopology();
+    }
 }
 
-//! Run the topology until a signal stops it, restoring the interpreter's signal handlers afterwards
+//! Handle SIGINT and SIGTERM here for the rest of the process. Each is blocked while the handler of the other runs.
+//! SIGKILL is the way to end a stop that hangs
+void holdSignals() {
+    struct sigaction action = {};
+    action.sa_handler = signalHandler;
+    (void)sigemptyset(&action.sa_mask);
+    (void)sigaddset(&action.sa_mask, SIGINT);
+    (void)sigaddset(&action.sa_mask, SIGTERM);
+    action.sa_flags = SA_RESTART;
+    (void)sigaction(SIGINT, &action, nullptr);
+    (void)sigaction(SIGTERM, &action, nullptr);
+}
+
+//! Run the topology until a signal stops it. The handlers are not given back: the keys are released and the topology
+//! torn down after this returns, and a second signal must not end the process before that is done
 void runTopologyUntilSignal() {
-    void (*const previousInt)(int) = signal(SIGINT, signalHandler);
-    void (*const previousTerm)(int) = signal(SIGTERM, signalHandler);
+    holdSignals();
     DoomCoprocessor::runTopology();
-    (void)signal(SIGINT, previousInt);
-    (void)signal(SIGTERM, previousTerm);
 }
 
 }  // namespace
@@ -54,6 +73,9 @@ void setup_user_deployment(pybind11::module_& m) {
     // autocoded phases
     m.def("setup_topology", &DoomCoprocessor::setupTopology, pybind11::arg("state"),
           "Set up the DoomCoprocessor topology: autocoded phases, hub, and tasks");
+    m.def("hold_signals", &holdSignals,
+          "Handle SIGINT/SIGTERM in the deployment from now to the end of the process: the first stops the topology "
+          "(also when it comes before run_topology), later ones are ignored");
     m.def("run_topology", &runTopologyUntilSignal, pybind11::call_guard<pybind11::gil_scoped_release>(),
           "Drive the rate groups until SIGINT/SIGTERM or stop_topology; releases the interpreter lock so Python "
           "components run on the F Prime threads");
