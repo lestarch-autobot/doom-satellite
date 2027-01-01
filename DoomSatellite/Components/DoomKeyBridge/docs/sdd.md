@@ -47,15 +47,33 @@ and 1.1 s after its last press datagram.
 One second is a compromise that prefers letting go: at 30 engine tics a second it is 30 tics of a key held after its
 sender died.
 
+### Orderly stop
+
+When the coprocessor is stopped with SIGTERM or SIGINT, `fsw_main.py` calls `DoomKeyBridge.stop()` after the rate
+groups have stopped and before the topology is torn down, so the ports and the hub link still work. The listener
+thread, which owns the held keys, sends the key-up of each, closes its socket and ends; `stop()` waits up to 1 s for
+it and then 0.1 s for the hub's UDP socket to send, which bounds the delay of a stop at 1.1 s. The time-out event is
+not raised for these releases.
+
 ### Coprocessor or link lost: KeyWatchdog
 
-The bridge cannot release anything when its own process, the coprocessor or the link to DoomFlight is lost.
-`Components::KeyWatchdog` on DoomFlight covers that: it releases a key 0.40 to 0.50 s after the last key-down for it.
-So, with every check (0.1 s), the bridge sends the key-down of each key still held over the hub again; the watchdog
-absorbs these and the engine sees one press. They are not counted in `KeysSent`.
+The bridge cannot release anything when its own process is killed (SIGKILL, a crash), or the coprocessor's host or
+the link to DoomFlight is lost. `Components::KeyWatchdog` on DoomFlight firmware that has it covers that: it releases
+a key 0.9 to 1.0 s after the last key-down for it, and the bridge has to keep sending that key-down.
 
-DoomFlight firmware without `KeyWatchdog` (4135b3f and before) would hand every one of these to the engine as a new
-press. With such firmware the bridge must be started with `DOOM_KEY_REFRESH=0`.
+This refresh is **off unless asked for**. Started with `DOOM_KEY_REFRESH=1`, the bridge sends, with every check
+(0.1 s), the key-down of each key still held over the hub again; the watchdog absorbs these and the engine sees one
+press. They are not counted in `KeysSent`. Any other value, or none, leaves the refresh off.
+
+| Firmware | Refresh | Result |
+| --- | --- | --- |
+| without `KeyWatchdog` (4135b3f and before) | off (default) | correct; nothing covers a lost coprocessor or link |
+| without `KeyWatchdog` | on | **wrong**: the engine takes every refresh as a new press, ten a second |
+| with `KeyWatchdog` | on | correct |
+| with `KeyWatchdog` | off (default) | safe and not usable: every key is released after 0.9 to 1.0 s and stays up until it is let go and pressed again |
+
+The bridge has no way to ask DoomFlight which firmware it runs, so the default is the setting that can do no harm
+with either.
 
 | Name | Kind | Description |
 | --- | --- | --- |

@@ -224,3 +224,31 @@ def test_sender_restarting_its_count(coprocessor):
     for seq in (5000, 5001, 1, 2):
         coprocessor.frame(seq)
     assert [seq for seq, _ in coprocessor.forwarded()] == [5000, 5001, 1, 2]
+
+
+def test_sender_restarting_within_its_first_frames(coprocessor):
+    """A frame half received from one run is not finished with the chunks of the same number from the next run"""
+    for seq in (1, 2, 3, 4):
+        coprocessor.frame(seq)
+    old = coprocessor.chunks(5)
+    for chunk in old[:20]:
+        coprocessor.send(chunk)
+    first = coprocessor.forwarded()
+    assert [seq for seq, _ in first] == [1, 2, 3, 4]
+    time.sleep(0.2)  # with the 0.5 s above, longer than STREAM_QUIET_SECONDS: the Teensy boots
+
+    def later(seq):  # the new run draws other pictures under the same numbers
+        return [chunk[:CHUNK.size] + bytes(255 - value for value in chunk[CHUNK.size:])
+                for chunk in coprocessor.chunks(seq)]
+
+    for seq in (1, 2, 3, 4):
+        for chunk in later(seq):
+            coprocessor.send(chunk)
+    for chunk in later(5)[2:]:  # its palette and first pixel chunk are lost
+        coprocessor.send(chunk)
+    for chunk in later(6):
+        coprocessor.send(chunk)
+    second = coprocessor.forwarded()
+    assert [seq for seq, _ in second] == [1, 2, 3, 4, 6]
+    for seq, pixels in second:
+        assert pixels == bytes(255 - value for value in picture(seq))

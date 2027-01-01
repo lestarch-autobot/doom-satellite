@@ -90,5 +90,8 @@ void teardownTopology(const TopologyState& state) {
     (void)hubComDriver.join();
     hubBufferManager.cleanup();
     tearDownComponents(state);
+    // Autocoded: the Python components drop their Python objects here, while the interpreter lives. Left to the
+    // static destructors, which run after it is finalized, that is a crash on exit
+    deinitComponents(state);
 }
 };  // namespace DoomCoprocessor

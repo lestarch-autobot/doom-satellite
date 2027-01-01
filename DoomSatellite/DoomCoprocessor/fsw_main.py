@@ -11,6 +11,7 @@ Supplies the fsw_main() entry point required by fprime-python-runner.
 """
 import argparse
 import os
+import sys
 
 import fprime_py
 
@@ -60,6 +61,10 @@ def fsw_main():
     fprime_py.setup_topology(state)
     # Blocks in the timer driving the rate groups; SIGINT/SIGTERM stop it
     fprime_py.run_topology()
+    # Keys held in the engine stay down once this process is gone: release them while the hub link is still up
+    bridge = sys.modules["DoomKeyBridge"].DoomKeyBridge.instance if "DoomKeyBridge" in sys.modules else None
+    if bridge is not None:
+        bridge.stop()
     fprime_py.teardown_topology(state)
     print("Exiting...", flush=True)
 

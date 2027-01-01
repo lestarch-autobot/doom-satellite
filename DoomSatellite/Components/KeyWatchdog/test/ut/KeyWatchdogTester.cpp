@@ -5,14 +5,29 @@
 
 #include "KeyWatchdogTester.hpp"
 
+#include <atomic>
+#include <thread>
+
 namespace Components {
 
 static constexpr U32 TIMEOUT = KeyWatchdog::TIMEOUT_CYCLES;
 
-KeyWatchdogTester::KeyWatchdogTester()
-    : KeyWatchdogGTestBase("KeyWatchdogTester", KeyWatchdogTester::MAX_HISTORY_SIZE), component("KeyWatchdog") {
+KeyWatchdogTester::KeyWatchdogTester(const bool keyPortsOnly)
+    : KeyWatchdogGTestBase("KeyWatchdogTester", KeyWatchdogTester::MAX_HISTORY_SIZE), component("KeyWatchdog"), m_down(), m_pressesWhileDown(0), m_downs(0), m_ups(0) {
     this->initComponents();
-    this->connectPorts();
+    if (keyPortsOnly) {
+        this->connectKeyPorts();
+    } else {
+        this->connectPorts();
+    }
+}
+
+void KeyWatchdogTester::connectKeyPorts() {
+    this->connect_to_keyDownIn(0, this->component.get_keyDownIn_InputPort(0));
+    this->connect_to_keyUpIn(0, this->component.get_keyUpIn_InputPort(0));
+    this->connect_to_schedIn(0, this->component.get_schedIn_InputPort(0));
+    this->component.set_keyDownOut_OutputPort(0, this->get_from_keyDownOut(0));
+    this->component.set_keyUpOut_OutputPort(0, this->get_from_keyUpOut(0));
 }
 
 KeyWatchdogTester::~KeyWatchdogTester() {}
@@ -38,6 +53,26 @@ void KeyWatchdogTester::cycles(U32 count) {
 void KeyWatchdogTester::expectForwarded(U32 downs, U32 ups) {
     ASSERT_from_keyDownOut_SIZE(downs);
     ASSERT_from_keyUpOut_SIZE(ups);
+}
+
+void KeyWatchdogTester::from_keyDownOut_handler(FwIndexType portNum, const Doom::DoomKey& key) {
+    const U8 code = static_cast<U8>(key.e);
+    if (this->m_down[code]) {
+        this->m_pressesWhileDown++;
+    }
+    this->m_down[code] = true;
+    this->m_downs++;
+    if (this->m_downs <= MAX_HISTORY_SIZE) {
+        this->pushFromPortEntry_keyDownOut(key);
+    }
+}
+
+void KeyWatchdogTester::from_keyUpOut_handler(FwIndexType portNum, const Doom::DoomKey& key) {
+    this->m_down[static_cast<U8>(key.e)] = false;
+    this->m_ups++;
+    if (this->m_ups <= MAX_HISTORY_SIZE) {
+        this->pushFromPortEntry_keyUpOut(key);
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -151,18 +186,97 @@ void KeyWatchdogTester::testKeysTimeOutIndependently() {
     ASSERT_TLM_KeyTimeouts(3, 3);
 }
 
-void KeyWatchdogTester::testPressAfterTimeoutIsForwarded() {
+void KeyWatchdogTester::testTimedOutKeyStaysUpUntilReleased() {
     this->press(Doom::DoomKey::UP);
     this->cycles(TIMEOUT);
     this->expectForwarded(1, 1);
 
-    // The sender came back still holding the key: its next repeat presses it again
-    this->press(Doom::DoomKey::UP);
-    this->expectForwarded(2, 1);
-    this->press(Doom::DoomKey::UP);
-    this->expectForwarded(2, 1);
+    // The sender came back still holding the key: its repeats do not press it again, however long they go on
+    for (U32 i = 0; i < 3 * TIMEOUT; i++) {
+        this->press(Doom::DoomKey::UP);
+        this->cycles(1);
+    }
+    this->expectForwarded(1, 1);
+    ASSERT_EVENTS_KeysTimedOut_SIZE(1);
+    ASSERT_TLM_KeyRepeats_SIZE(3 * TIMEOUT + 1);  // 0, then every repeat
+    ASSERT_TLM_KeyRepeats(3 * TIMEOUT, 3 * TIMEOUT);
+    ASSERT_TLM_KeysHeld_SIZE(2);  // 1, then 0: a lapsed key is not held
+    ASSERT_TLM_KeysHeld(1, 0);
+
+    // It is let go and pressed again: that is a press
     this->release(Doom::DoomKey::UP);
+    this->expectForwarded(1, 2);
+    this->press(Doom::DoomKey::UP);
     this->expectForwarded(2, 2);
+    this->press(Doom::DoomKey::UP);
+    this->expectForwarded(2, 2);
+    this->cycles(TIMEOUT);
+    this->expectForwarded(2, 3);
+    ASSERT_EVENTS_KeysTimedOut_SIZE(2);
+}
+
+void KeyWatchdogTester::testLateRepeatIsNotASecondPress() {
+    // The keys whose second press does harm (PAUSE toggles, ENTER and USE act again), held through a gap in the
+    // repeats one cycle longer than the longest the time-out tolerates, and through other keys' traffic
+    const Doom::DoomKey::T keys[] = {Doom::DoomKey::PAUSE, Doom::DoomKey::ENTER, Doom::DoomKey::USE};
+    for (const Doom::DoomKey::T key : keys) {
+        this->press(key);
+    }
+    this->cycles(TIMEOUT);
+    for (U32 i = 0; i < 2 * TIMEOUT; i++) {
+        for (const Doom::DoomKey::T key : keys) {
+            this->press(key);
+        }
+        this->press(Doom::DoomKey::FIRE);
+        this->cycles(1);
+    }
+    this->expectForwarded(4, 3);  // the three, FIRE; the three timed out
+    ASSERT_EQ(this->m_pressesWhileDown, 0U);
+    for (const Doom::DoomKey::T key : keys) {
+        ASSERT_FALSE(this->m_down[key]);
+    }
+    ASSERT_TRUE(this->m_down[Doom::DoomKey::FIRE]);
+}
+
+void KeyWatchdogTester::testTwoThreads() {
+    // keyDownIn / keyUpIn arrive on the hub's thread while schedIn runs on the rate group's. Here both run flat out
+    // for a fixed number of calls, which a thread sanitizer build checks for races; the assertions check that the
+    // engine never sees a press of a key that is down, and that every key is up once the sender has stopped.
+    // Events and telemetry are not connected in this test (keyPortsOnly).
+    static constexpr U32 ROUNDS = 20000;
+    const Doom::DoomKey::T keys[] = {Doom::DoomKey::UP, Doom::DoomKey::FIRE, Doom::DoomKey::USE, Doom::DoomKey::PAUSE};
+    std::atomic<bool> stop(false);
+    std::thread rateGroup([this, &stop]() {
+        while (!stop.load()) {
+            this->invoke_to_schedIn(0, 0);
+            std::this_thread::yield();  // the mutex is not fair: without this the sender can starve
+        }
+    });
+    for (U32 round = 0; round < ROUNDS; round++) {
+        const Doom::DoomKey key(keys[round % 4]);
+        this->invoke_to_keyDownIn(0, key);
+        this->invoke_to_keyDownIn(0, key);
+        if ((round % 3) != 0) {  // one key-up in three is lost
+            this->invoke_to_keyUpIn(0, key);
+        }
+    }
+    stop.store(true);
+    rateGroup.join();
+    ASSERT_EQ(this->m_pressesWhileDown, 0U);
+    ASSERT_GT(this->m_downs, 0U);
+
+    // The sender is gone: every key is up within the time-out
+    for (U32 i = 0; i < TIMEOUT; i++) {
+        this->invoke_to_schedIn(0, 0);
+    }
+    for (const Doom::DoomKey::T key : keys) {
+        ASSERT_FALSE(this->m_down[key]);
+    }
+    const U32 ups = this->m_ups;
+    for (U32 i = 0; i < 2 * TIMEOUT; i++) {
+        this->invoke_to_schedIn(0, 0);
+    }
+    ASSERT_EQ(this->m_ups, ups);
 }
 
 void KeyWatchdogTester::testUnheldKeyUpIsForwarded() {

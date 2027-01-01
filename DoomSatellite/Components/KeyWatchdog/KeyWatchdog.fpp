@@ -4,7 +4,8 @@ module Components {
   @
   @ Sits between a key source that can disappear (the GenericHub link to DoomCoprocessor) and the engine's keyDownIn /
   @ keyUpIn ports. A key-down is forwarded once and then has to be repeated by the sender: every repeat restarts that
-  @ key's countdown and is not forwarded, and a key whose countdown runs out on schedIn is released with a key-up.
+  @ key's countdown and is not forwarded, and a key whose countdown runs out on schedIn is released with a key-up
+  @ and stays up, whatever key-downs follow, until its key-up arrives.
   @ Key-ups are always forwarded. State is one countdown byte per key code; nothing is allocated.
   passive component KeyWatchdog {
 
@@ -49,7 +50,8 @@ module Components {
     @ Keys released by the countdown since boot
     telemetry KeyTimeouts: U32 update on change
 
-    @ Key-down repeats received for keys already held since boot (evidence that the sender's repeats arrive)
+    @ Key-downs received and not forwarded since boot: repeats for keys already held (evidence that the repeats of
+    @ the sender arrive) or timed out
     telemetry KeyRepeats: U32 update on change
 
     # ----------------------------------------------------------------------

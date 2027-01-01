@@ -40,9 +40,19 @@ TEST(Timeout, KeysTimeOutIndependently) {
     tester.testKeysTimeOutIndependently();
 }
 
-TEST(Timeout, PressAfterTimeoutIsForwarded) {
+TEST(Timeout, TimedOutKeyStaysUpUntilReleased) {
     Components::KeyWatchdogTester tester;
-    tester.testPressAfterTimeoutIsForwarded();
+    tester.testTimedOutKeyStaysUpUntilReleased();
+}
+
+TEST(Timeout, LateRepeatIsNotASecondPress) {
+    Components::KeyWatchdogTester tester;
+    tester.testLateRepeatIsNotASecondPress();
+}
+
+TEST(Threads, SenderAndRateGroupTogether) {
+    Components::KeyWatchdogTester tester(true);
+    tester.testTwoThreads();
 }
 
 TEST(Timeout, EveryKeyIsReleased) {

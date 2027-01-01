@@ -57,7 +57,9 @@ Chunks are stored by offset and the 45 places of the chunk grid are ticked off; 
 palette and all 45. A chunk that arrives twice ticks one place, so it cannot make up for one that was lost. A chunk
 with a newer sequence number retires an incomplete frame (`incomplete`); a chunk up to 7 numbers behind the frame in
 progress, or behind the last frame forwarded, is a straggler and is dropped; one further behind is the sender
-starting its count again.
+starting its count again. After 0.5 s without a chunk the numbers before the pause are forgotten: a frame in progress
+is retired and no chunk is taken for a straggler, so a sender that restarted within its first frames neither has
+those frames dropped nor has one of them finished with chunks of the run before.
 
 An exception raised while handling a datagram is counted (`errors`), its traceback is printed for the first five,
 and the thread carries on: a stopped thread would stop the frame path for good with the process still running.

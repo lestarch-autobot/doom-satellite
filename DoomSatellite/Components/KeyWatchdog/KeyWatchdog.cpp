@@ -12,6 +12,10 @@
 namespace Components {
 
 constexpr U8 KeyWatchdog::TIMEOUT_CYCLES;
+constexpr U8 KeyWatchdog::LAPSED;
+
+static_assert(KeyWatchdog::TIMEOUT_CYCLES > 0 && KeyWatchdog::TIMEOUT_CYCLES < KeyWatchdog::LAPSED,
+              "countdown values must not reach the LAPSED mark");
 constexpr FwSizeType KeyWatchdog::KEY_CODES;
 
 KeyWatchdog::KeyWatchdog(const char* const compName)
@@ -27,9 +31,15 @@ void KeyWatchdog::keyDownIn_handler(FwIndexType portNum, const Doom::DoomKey& ke
     // A code outside Doom.DoomKey cannot arrive over the hub (deserialization refuses it) and is never held by the
     // engine, which rejects it with its own event: it is passed on for that report and not tracked
     if (key.isValid()) {
-        const bool held = (this->m_remaining[code] != 0);
+        const U8 remaining = this->m_remaining[code];
+        if (remaining == LAPSED) {
+            // Repeat of a key that timed out: its sender was away too long and is back, still holding it. The key
+            // stays up until the sender lets go: pressing it now would be a second press nobody made.
+            this->m_repeats++;
+            return;
+        }
         this->m_remaining[code] = TIMEOUT_CYCLES;
-        if (held) {
+        if (remaining != 0) {
             // Repeat of a held key: restart its countdown only. Forwarding it would press the key again, which
             // repeats the action in the engine's menus and fills its 64-entry key queue.
             this->m_repeats++;
@@ -45,7 +55,9 @@ void KeyWatchdog::keyDownIn_handler(FwIndexType portNum, const Doom::DoomKey& ke
 void KeyWatchdog::keyUpIn_handler(FwIndexType portNum, const Doom::DoomKey& key) {
     const U8 code = static_cast<U8>(key.e);
     Os::ScopeLock lock(this->m_lock);
-    if (this->m_remaining[code] != 0) {
+    if (this->m_remaining[code] == LAPSED) {
+        this->m_remaining[code] = 0;
+    } else if (this->m_remaining[code] != 0) {
         this->m_remaining[code] = 0;
         FW_ASSERT(this->m_held > 0);
         this->m_held--;
@@ -65,11 +77,12 @@ void KeyWatchdog::schedIn_handler(FwIndexType portNum, U32 context) {
     {
         Os::ScopeLock lock(this->m_lock);
         for (FwSizeType code = 0; (this->m_held > released) && (code < KEY_CODES); code++) {
-            if (this->m_remaining[code] == 0) {
+            if ((this->m_remaining[code] == 0) || (this->m_remaining[code] == LAPSED)) {
                 continue;
             }
             this->m_remaining[code]--;
             if (this->m_remaining[code] == 0) {
+                this->m_remaining[code] = LAPSED;
                 released++;
                 if (this->isConnected_keyUpOut_OutputPort(0)) {
                     this->keyUpOut_out(0, Doom::DoomKey(static_cast<Doom::DoomKey::T>(code)));

@@ -16,7 +16,9 @@ class KeyWatchdogTester final : public KeyWatchdogGTestBase {
     static constexpr FwSizeType MAX_HISTORY_SIZE = 64;
     static constexpr FwEnumStoreType TEST_INSTANCE_ID = 0;
 
-    KeyWatchdogTester();
+    //! With keyPortsOnly the events and telemetry are left unconnected: their histories in the test base class are
+    //! bounded and not made for a second thread
+    explicit KeyWatchdogTester(bool keyPortsOnly = false);
     ~KeyWatchdogTester();
 
     void testPressAndReleasePassThrough();
@@ -24,7 +26,9 @@ class KeyWatchdogTester final : public KeyWatchdogGTestBase {
     void testTimeoutReleasesOnTheLastCycle();
     void testRepeatsKeepAKeyHeld();
     void testKeysTimeOutIndependently();
-    void testPressAfterTimeoutIsForwarded();
+    void testTimedOutKeyStaysUpUntilReleased();
+    void testLateRepeatIsNotASecondPress();
+    void testTwoThreads();
     void testUnheldKeyUpIsForwarded();
     void testInvalidCodeIsNotTracked();
     void testEveryKeyIsReleased();
@@ -32,6 +36,7 @@ class KeyWatchdogTester final : public KeyWatchdogGTestBase {
 
   private:
     void connectPorts();
+    void connectKeyPorts();
     void initComponents();
 
     void press(Doom::DoomKey::T key);
@@ -40,7 +45,16 @@ class KeyWatchdogTester final : public KeyWatchdogGTestBase {
     //! Check the key-downs and key-ups forwarded so far, and the key of the last one of each
     void expectForwarded(U32 downs, U32 ups);
 
+    void from_keyDownOut_handler(FwIndexType portNum, const Doom::DoomKey& key) override;
+    void from_keyUpOut_handler(FwIndexType portNum, const Doom::DoomKey& key) override;
+
     KeyWatchdog component;
+    //! What the engine would hold, from the forwarded calls. The watchdog makes them with its mutex held, so they
+    //! arrive one at a time even with two threads.
+    bool m_down[KeyWatchdog::KEY_CODES];
+    U32 m_pressesWhileDown;  //!< Key-downs forwarded for a key that was already down
+    U32 m_downs;
+    U32 m_ups;
 };
 
 }  // namespace Components
