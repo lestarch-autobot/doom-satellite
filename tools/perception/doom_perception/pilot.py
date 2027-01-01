@@ -4,7 +4,7 @@ import numpy as np
 
 from .env import DOWN, FIRE, LEFT, RIGHT, SHIFT, STRAFE_L, STRAFE_R, UP, USE
 from .labels import COLUMNS
-from .world import CELL, DOOR, DROWN, EXIT, KEY_SIGHTINGS, LOCKED, OFF, SWITCH, World
+from .world import CELL, DOOR, DROWN, EXIT, KEY_SIGHTINGS, LOCKED, OFF, PIT, SWITCH, World
 
 FIRE_DEG = 5.0
 ENGAGE_UNITS = 900.0
@@ -20,6 +20,7 @@ SCALD_EVERY = (24, 30)  # a damaging floor hurts every 32 tics, which is 27 or 2
 SLIME_CHECKED = 40  # points of the route looked at for slime each frame
 PEEK_FROM, PEEK_AT, PEEK_FRAMES, CREEP = 110.0, 26.0, 20, 5  # creep from this far off a drop to this close, look this long; one step in CREEP frames
 PEEKED_APART, MAX_PEEKED = 64.0, 32
+PIT_WAIT = 600  # frames the other goals get once more, from when only goals across a pit of slime are left, before it is crossed
 REACH = 48  # press Use this close; the engine reaches 64, but distances are read a little short
 
 
@@ -44,6 +45,7 @@ class Pilot:
         self.dry = 0  # frames without a number for the ammunition: the fist is out
         self.use_until, self.use_again = -1, 0  # pressing Use on an opening door closes it, so press once and wait
         self.given_up = []
+        self.cornered = None  # when every goal left was first found to lie across a pit of slime
         self.lost = False  # the believed position is off the map
         self.dodging = 0  # frames spent getting a barrel out of the line of fire
         self.stuck_doors = []  # where a door did not open
@@ -181,6 +183,13 @@ class Pilot:
         options = [
             (c + 400 * sum(np.hypot(*(xy - g)) < 48 for g, _ in self.given_up), n, xy, cell) for c, n, xy, cell in options
         ]
+        if options and min(options, key=lambda o: o[0])[0] > PIT / 2:  # all that is left lies across a pit of slime
+            if self.cornered is None:  # walls pressed, doors that stayed shut and goals given up are worth one more try first
+                self.cornered, self.given_up = self.t, []
+                self.world.tried[:] = False
+                self.world.shut[:] = False
+            if self.t - self.cornered < PIT_WAIT:
+                options = []
         if not options:
             self.goal, self.path = None, []
             return

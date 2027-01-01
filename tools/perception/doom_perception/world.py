@@ -22,8 +22,10 @@ EYE, SUNK, DEEPEST = 41.0, 24.0, 96.0  # height of the player's eyes above the f
 FALL, PAST, LOOK_DOWN = 150.0, np.arange(0.0, 60.0, 12.0), 120.0  # extra cost of each cell just past a drop too tall to climb back, how far past it they lie, and from how close the floor below shows where the player would land
 AWASH = 0.7  # share of the lowest floor in view that is slime when the player stands in it
 DROWN = 0.0  # extra cost of a goal that lies in slime
+PIT, PIT_DEEP, PIT_VIEWS = 10000.0, 36.0, 4  # extra cost of each cell of slime in a pit; how far down slime is a pit and not a pool to wade through: a step up is 24 and pools at that depth are worked out at up to 33; and how many more pictures must say so than not
 LEVEL = np.arange(160.0, SEE_HIT, 12.0)  # distances at which floor in view with no drop before it is taken to be level; an edge closer than 90 is below the picture, and the floor past it looks level
 HIDDEN = 12  # points voted on along the hidden part of a pit
+REACHES = 40  # points along each line of sight to slime, from where it lies if shallow to where it would lie if as deep as can be
 UNTRODDEN = 160.0  # floor further than this from everywhere the player has stood is worth walking over
 MIN_SHARE = 0.25  # share of the looks at a wall that must call it a door or switch before it counts as one
 
@@ -37,6 +39,7 @@ class World:
         self.penalty = np.zeros((N, N), np.float32)
         self.fall = np.zeros((N, N), np.float32)  # above zero is floor just past a drop too tall to climb back up
         self.slime = np.zeros((N, N), np.float32)  # above zero is slime, below zero is ordinary floor
+        self.pit = np.zeros((N, N), np.float32)  # pictures that put slime here too far down to climb out of, less those that did not
         self.felt = {}  # cells the player has bumped into: times touched, and when to stop believing it
         self.t = 0
         self.visited = np.zeros((N, N), bool)
@@ -108,7 +111,9 @@ class World:
             self._add(self.slime, np.array([[x, y]]), 0.5)
         wading = self.slime[tuple(self.cell((x, y)))] > 0.5
         z0 = EYE * FOCAL / (4 * rows + 2 - 84)  # how far off each row of the picture shows the floor the player stands on
-        drop = 0.0 if wading else self._drop(wet, z0, block)
+        depth = None if wading else self._drop(wet, z0, block)
+        drop = 0.0 if wading else SUNK if depth is None else depth
+        sunk = []  # where this picture puts slime
         # Past the nearest slime in a column, what is not slime may be the far side of a pit, which says nothing about the floor.
         nearest = np.where(wet.any(0), len(rows) - 1 - wet[::-1].argmax(0), -1)
         dry = ~wet & (np.arange(len(rows))[:, None] > nearest[None])
@@ -119,12 +124,24 @@ class World:
             if edge is not None:  # how far down the floor past a drop lies is not known, so neither is where this is
                 seen &= (edge[None] <= 0) | (z0[:, None] < edge[None])
             self._add(self.slime, pts[seen], vote)
+            if here is wet:
+                sunk.append(pts[seen])
         if drop > 8:  # the near part of a pit is hidden below its edge: the slime reaches from the edge to where it comes into view
             columns = np.flatnonzero((nearest >= 0) & ((edge <= 0) if edge is not None else True))
             lip = z0[nearest[columns]]
             z = lip[None] * (1 + drop / EYE * np.linspace(0, 1, HIDDEN)[:, None])
             pts = np.array([x, y]) + dirs[None, columns] * z[:, :, None]
             self._add(self.slime, pts[z < block[None, columns] - 8], 4.0)
+            sunk.append(pts[z < block[None, columns] - 8])
+        if depth is not None:  # one picture's depth is often wrong, so each cell keeps count of those for a pit and those against
+            if depth <= PIT_DEEP:  # a picture that took this slime to lie deeper put it further off, along the same line of sight,
+                # even past the wall that this one shows behind it
+                near = (EYE + drop) * FOCAL / (4 * rows + 2 - 84)
+                z = near[None, :, None] * (1 + np.linspace(0, (DEEPEST - drop) / (EYE + drop), REACHES)[:, None, None])
+                there = np.broadcast_to(wet & (near[:, None] < np.minimum(350 * (1 + drop / EYE), block[None] - 8)), z.shape[:1] + wet.shape)
+                sunk.append((np.array([x, y]) + dirs[None, None] * z[..., None])[there])
+            cells = np.unique(self._index(np.concatenate(sunk))[0])
+            self.pit.reshape(-1)[cells] = np.clip(self.pit.reshape(-1)[cells] + (1 if depth > PIT_DEEP else -1), -PIT_VIEWS, 2 * PIT_VIEWS)
         if edge is not None:
             limit = np.minimum(block - 8, SEE_HIT)
             there = (edge > 0) & (edge < limit)
@@ -162,14 +179,14 @@ class World:
 
     @staticmethod
     def _drop(wet, z0, block):
-        """How far below the player's floor the slime in view lies.
+        """How far below the player's floor the slime in view lies, or None when too little of it meets a wall to say.
 
         Slime in a pit looks the same as slime nearby on the level. Where it runs up to a wall, the wall's distance tells the two
         apart; columns where it ends at a far bank instead would say deeper, so the shallow end of the answers is taken.
         """
         columns = np.flatnonzero(wet.any(0) & (block < 700))
         if len(columns) < 3:
-            return SUNK
+            return None
         far = z0[wet[:, columns].argmax(0)]  # rows run from far to near
         return float(np.clip(np.percentile(EYE * (block[columns] / far - 1), 20), 0, DEEPEST))
 
@@ -240,7 +257,7 @@ class World:
         n = sum(self.kinds[k][area] for k in kinds)
         return (n > votes) & (n > MIN_SHARE * self.looks[area])
 
-    def costs(self):
+    def costs(self, start=None):
         """Cost of standing in each cell; -1 where the player does not fit or nothing is known."""
         area = self._seen()
         odds, visited, known_door = self.odds[area], self.visited[area], self._is((DOOR, LOCKED), 1.0, area)
@@ -255,15 +272,24 @@ class World:
         passed = known_door & (self.used[area] | ndimage.binary_dilation(visited))
         cost[(cost > 0) & passed] += BACK  # search this room before going back through its door
         whole, doors = np.full((N, N), -1.0), np.zeros((N, N), bool)
-        whole[area] = np.where(cost > 0, cost + self.penalty[area] + self._wet(area), -1)
+        whole[area] = np.where(cost > 0, cost + self.penalty[area] + self._wet(area, start), -1)
         doors[area] = door
         return whole, doors
 
-    def _wet(self, area):
-        """Extra cost of each cell for slime and for floor just past a drop, and SHORE on the two cells beside either."""
+    def _wet(self, area, start=None):
+        """Extra cost of each cell for slime and for floor just past a drop, and SHORE on the two cells beside either.
+
+        Slime in a pit costs PIT, so that the player goes into one only when nothing else is left. A player standing at `start`
+        in a pit is past that: there the slime costs what any slime does, and it leaves by the shortest way.
+        """
         wet, fall = self.slime[area] > 0.5, self.fall[area] > 0.5
         shore = SHORE * ndimage.binary_dilation(wet | fall, iterations=2) if SHORE else 0.0
-        return np.where(wet, SLIME, np.where(fall, FALL, shore))
+        pit = wet & (self.pit[area] >= PIT_VIEWS) & (start is None or not self.in_pit(start))
+        return np.where(pit, PIT, np.where(wet, SLIME, np.where(fall, FALL, shore)))
+
+    def in_pit(self, cell):
+        """Is this cell slime that lies too far down to climb out of?"""
+        return bool(self.slime[tuple(cell)] > 0.5 and self.pit[tuple(cell)] >= PIT_VIEWS)
 
     @staticmethod
     def _wade(slime):
@@ -273,7 +299,7 @@ class World:
     def plan(self, pose):
         """Frontier cells, walls to try, floor not yet walked, and functions giving the cost of reaching a place and the route to it."""
         start = self.cell(pose[:2])
-        cost, _ = self.costs()
+        cost, _ = self.costs(start)
         near = tuple(slice(max(c - 2, 0), c + 3) for c in start)
         cost[near] = np.where(cost[near] < 0, 8.0, cost[near])
         # Only the used part of the grid is searched.
@@ -283,7 +309,7 @@ class World:
         search = MCP_Geometric(np.where(sub > 0, sub, -1))
         dist, _ = search.find_costs([tuple(start - lo)])
         unknown = np.abs(self.odds[lo[0] : hi[0], lo[1] : hi[1]]) < 0.2
-        slime = self._wet((slice(lo[0], hi[0]), slice(lo[1], hi[1])))
+        slime = self._wet((slice(lo[0], hi[0]), slice(lo[1], hi[1])), start)
         frontier = np.isfinite(dist) & (sub - slime < 5) & ndimage.binary_dilation(unknown)
         labels, n = ndimage.label(frontier, np.ones((3, 3)))
         clusters = []

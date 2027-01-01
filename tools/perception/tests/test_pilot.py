@@ -7,7 +7,9 @@ import numpy as np
 from doom_perception import env, localize, pilot
 from doom_perception.labels import COLUMN_X
 from doom_perception.localize import LATEST, Localizer, wiggle
-from doom_perception.world import CELL, DROWN, FALL, KEY_GONE, KEY_SIGHTINGS, MAX_KEYS, SHORE, SLIME, UNTRODDEN, N, World
+from doom_perception.world import (
+    CELL, DROWN, FALL, KEY_GONE, KEY_SIGHTINGS, MAX_KEYS, PIT, PIT_VIEWS, SHORE, SLIME, UNTRODDEN, N, World
+)
 
 SAFE = {env.UP, env.DOWN, env.LEFT, env.RIGHT, env.STRAFE_L, env.STRAFE_R, env.USE, env.FIRE, env.SHIFT}
 
@@ -234,6 +236,49 @@ class Map(unittest.TestCase):
         self.assertGreater(w.slime[tuple(w.cell((edge + 24, 0.0)))], 0.5)
         self.assertLess(w.slime[tuple(w.cell((edge - 12, 0.0)))], 0)
 
+    def _band(self, w, wall, times):
+        """Show the world a band of slime some way off, with floor below it in the picture and a wall behind it."""
+        n, slime = len(COLUMN_X), np.zeros((42, 80))
+        slime[30:36] = 1
+        for _ in range(times):
+            w.update((0.0, 0.0, 0.0), np.full(n, wall), np.zeros(n, int))
+            w.see_slime((0.0, 0.0, 0.0), slime, np.full(n, wall))
+        return w.cell((41.0 * 160 / (4 * 35 + 2 - 84) + 40, 0.0))  # a cell of it
+
+    def test_slime_far_below_the_floor_is_a_pit_only_once_several_pictures_say_so(self):
+        w = World(0.0, 0.0)
+        cell = tuple(self._band(w, 400.0, PIT_VIEWS - 1))  # the wall behind it is far: the slime lies some 54 units down
+        self.assertLess(w.costs()[0][cell], 100)
+        self._band(w, 400.0, 1)
+        self.assertGreater(w.costs()[0][cell], PIT)
+
+    def test_pictures_that_put_the_slime_within_a_step_of_the_floor_take_a_pit_back(self):
+        w = World(0.0, 0.0)
+        cell = tuple(self._band(w, 400.0, 3 * PIT_VIEWS))
+        self.assertGreater(w.costs()[0][cell], PIT)
+        for _ in range(2 * PIT_VIEWS):  # the same slime with a wall close behind it: some 21 units down
+            self._band(w, 260.0, 1)
+        where = np.argwhere(w.slime > 0.5)
+        self.assertTrue(len(where))
+        self.assertLess(w.costs()[0][w.slime > 0.5].max(), 100)
+
+    def test_slime_a_step_down_is_no_pit_however_often_it_is_seen(self):
+        w = World(0.0, 0.0)
+        self._band(w, 260.0, 50)
+        self.assertTrue((w.slime > 0.5).any())
+        self.assertLess(w.costs()[0][w.slime > 0.5].max(), 100)
+
+    def test_a_player_standing_in_a_pit_leaves_it_by_the_shortest_way(self):
+        w = World(0.0, 0.0)
+        cell = self._band(w, 400.0, 3 * PIT_VIEWS)
+        pit = np.argwhere((w.slime > 0.5) & (w.pit >= PIT_VIEWS))
+        inside = pit[np.abs(pit - cell).sum(1).argmin()]
+        self.assertLess(w.costs(inside)[0][tuple(inside)], 100)  # no dearer than any slime: nothing is left to keep out of
+        clusters, _, _, reach, route = w.plan((*w.centre(inside), 0.0))
+        cost, out = reach((60.0, 0.0))  # the floor it came from
+        self.assertLess(cost, 100 + SLIME * len(pit))
+        self.assertGreater(len(route(out)), 1)
+
     def test_a_key_not_seen_again_in_a_clear_near_view_of_its_place_is_forgotten(self):
         n, w = len(COLUMN_X), World(0.0, 0.0)
         for _ in range(KEY_SIGHTINGS):
@@ -300,6 +345,35 @@ class Map(unittest.TestCase):
         p.step((0.0, 0.0, 0.0), view(), dict(health=100, ammo=50, armor=0))
         p.step((0.0, 0.0, 0.0), view(), dict(health=95, ammo=50, armor=0))
         self.assertGreater(p.world.slime[here], 0.5)
+
+    def _cornered(self, options):
+        """A pilot whose map offers these explore goals: cost and place."""
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        plan = ([(c, 5, p.world.cell(xy)) for c, xy in options], [], [], lambda xy, within=4: None, lambda cell: [np.zeros(2)])
+        p.world.plan = lambda pose: plan
+        return p
+
+    def test_a_goal_across_a_pit_of_slime_is_left_alone_while_there_is_another(self):
+        p = self._cornered([(PIT + 40.0, (300.0, 0.0)), (900.0, (0.0, 300.0))])
+        p._choose((0.0, 0.0, 0.0))
+        self.assertLess(abs(p.goal[1] - 300.0), CELL)
+        self.assertIsNone(p.cornered)
+
+    def test_with_only_a_pit_left_the_other_goals_get_one_more_try_and_then_it_is_crossed(self):
+        p = self._cornered([(PIT + 40.0, (300.0, 0.0))])
+        p.world.tried[5, 5] = p.world.shut[6, 6] = True
+        p.given_up = [(np.array([300.0, 0.0]), 0)]
+        p._choose((0.0, 0.0, 0.0))
+        self.assertIsNone(p.goal)
+        self.assertFalse(p.world.tried.any() or p.world.shut.any() or p.given_up)
+        p.world.tried[5, 5] = True
+        p.t = pilot.PIT_WAIT - 1
+        p._choose((0.0, 0.0, 0.0))
+        self.assertIsNone(p.goal)
+        self.assertTrue(p.world.tried[5, 5])  # only once
+        p.t = pilot.PIT_WAIT
+        p._choose((0.0, 0.0, 0.0))  # nothing else turned up: it does not stand there for good
+        self.assertLess(abs(p.goal[0] - 300.0), CELL)
 
     def test_slime_coming_into_view_on_the_route_is_reported_once(self):
         p = pilot.Pilot((0.0, 0.0, 0.0))
