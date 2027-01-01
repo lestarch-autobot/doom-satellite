@@ -154,6 +154,8 @@ doom-satellite-hub-bridge                                   # no Teensy Ethernet
 
 ```bash
 (cd lib/fprime-stress/Doom && fprime-util check -j"$(nproc)" --recursive)      # component unit tests
+(cd DoomSatellite/Components/KeyWatchdog && fprime-util check -j"$(nproc)")      # after: fprime-util generate --ut native
+pytest DoomSatellite/Components/DoomKeyBridge/test/int/key_bridge_test.py       # key bridge against the built coprocessor
 pytest --dictionary build-artifacts/zephyr/fprime-zephyr-deployment/dict/DoomFlightTopologyDictionary.json \
        DoomSatellite/DoomFlight/test/int/frame_test.py                          # against a running fprime-gds
 ```
@@ -164,7 +166,7 @@ pytest --dictionary build-artifacts/zephyr/fprime-zephyr-deployment/dict/DoomFli
 | --- | --- |
 | `DoomSatellite/DoomFlight/` | Teensy deployment: topology, `Main.cpp`, `PsramHeap.c` (libc malloc >= 16 KiB served from PSRAM), `PsramClock.c` (FlexSPI2 at 120 MHz), `ScreenBuffers.c` (engine screen buffers in DTCM), `EngineHooks.c` (per-phase tick timers), `psram_sections.ld`, integration tests |
 | `DoomSatellite/DoomCoprocessor/` | Linux hub endpoint |
-| `DoomSatellite/Components/` | Project components (frame hand-off thread, frame repeater, hub frame adapter, engine profiler, null parameter DB, fatal handler) |
+| `DoomSatellite/Components/` | Project components (frame hand-off thread, frame repeater, hub frame adapter, key watchdog, engine profiler, null parameter DB, fatal handler) |
 | `boards/` | Zephyr board overlays and Kconfig fragments (`teensy41`, `adafruit_feather_rp2040`) |
 | `fprime-gds.yml`, `settings.ini` | Ground (fprime-yamcs / fprime-gds) and build (toolchain, default board) configuration |
 | `tools/doom-satellite-tools/` | `doom-satellite-merge-wad`: LittleFS WAD image merged into the Teensy hex |

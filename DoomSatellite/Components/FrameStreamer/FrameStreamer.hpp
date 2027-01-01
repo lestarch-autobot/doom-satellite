@@ -21,6 +21,7 @@ class FrameStreamer final : public FrameStreamerComponentBase {
     static constexpr U32 PALETTE_BYTES = Doom::PALETTE_BYTES;
     //! Chunk wire format (big-endian): magic "DSF1" U32, frameSeq U32, width U16, height U16, offset U32,
     //! length U16, kind U8 (0 pixels, 1 palette), flags U8 (bit 0: last chunk of the frame); then length bytes.
+    //! frameSeq counts the engine ticks that drew a frame, sent or not (see capture).
     static constexpr U32 CHUNK_HEADER_BYTES = 20;
     //! Largest UDP payload that fits one Ethernet frame without IPv4 fragmentation (1500 - 20 IP - 8 UDP)
     static constexpr U32 DATAGRAM_MAX_BYTES = 1472;
@@ -82,8 +83,7 @@ class FrameStreamer final : public FrameStreamerComponentBase {
     LinkUpFn m_linkUp;
     U32 m_framesLinkDown;
 
-    U32 m_captured;
-    U32 m_seq;
+    U32 m_seq;                //!< engine ticks that drew a frame; the sequence number of the frame on the wire
     U32 m_framesSent;
     U32 m_framesSkipped;
     U32 m_chunksSent;
@@ -101,7 +101,7 @@ class FrameStreamer final : public FrameStreamerComponentBase {
     U32 m_copyTimeMaxUs;
     U32 m_kicksDropped;
     U32 m_replaySuppressed;
-    U32 m_publishTick;        //!< engine tick sequence of the last publish
+    U32 m_countedTick;        //!< engine tick sequence (EngineHooks) last counted in m_seq
     U32 m_publishCycles;      //!< k_cycle_get_32() at the last publish
     U64 m_publishThreads[24]; //!< thread run-time sample at the last publish (skip attribution)
     U64 m_pickupSumUs;

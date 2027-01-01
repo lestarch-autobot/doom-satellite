@@ -122,6 +122,10 @@ module DoomFlight {
     stack size Default.STACK_SIZE \
     priority 10
 
+  @ Between the hub and the engine's key ports: releases a held key whose key-down DoomCoprocessor's keyBridge stops
+  @ repeating (coprocessor or link lost), counting down on rateGroup10Hz
+  instance keyWatchdog: Components.KeyWatchdog base id 0x10021000
+
   @ Per-phase CPU budget of the DOOM tick (EngineHooks.c), reported at 1 Hz
   instance engineProfiler: Components.EngineProfiler base id 0x1001E000
 

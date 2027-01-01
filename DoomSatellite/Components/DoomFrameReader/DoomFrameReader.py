@@ -12,7 +12,11 @@ its own).
 Also receives the native 320x200 frame that Components.FrameStreamer on DoomFlight streams as raw UDP chunks
 (DOOM_STREAM_BIND, default 0.0.0.0:50601, "none" to disable), reassembles each frame by sequence number and byte
 offset on a daemon thread, tolerates loss (an incomplete frame is retired when a newer one starts) and forwards the
-complete frames and their palettes to the same viewer sink. Counters and the 10 s frame rate go to the console.
+complete frames and their palettes to the same viewer sink. Counters and the 10 s frame rate go to the console:
+``incomplete`` counts frames lost on the link (some chunks arrived, not all), ``behind`` the engine frames between
+the frames received, from the gaps in their sequence numbers. FrameStreamer numbers every engine frame it draws and
+sends only those the link can take, so ``behind`` is what the stream skipped at the source plus what the link lost
+whole, and a frame rate below the engine's shows up there and not in ``incomplete``.
 The stream port is open to the network, so a chunk is taken only if it is exactly one FrameStreamer can send
 (STREAM_WIDTH x STREAM_HEIGHT, on the chunk grid, the right length for its place); anything else is counted in
 ``refused`` and nothing is allocated for it. A frame is complete when every chunk of the grid has arrived.
@@ -40,6 +44,8 @@ CHUNK_HEADER = struct.Struct(">4sIHHIHBB")
 CHUNK_MAGIC = b"DSF1"
 CHUNK_KIND_PIXELS = 0
 CHUNK_KIND_PALETTE = 1
+# A sequence step this large or backwards is the sender restarting its count, not frames missed (10 minutes at 30 Hz)
+STREAM_RESTART_GAP = 18000
 STREAM_DEFAULT_BIND = "0.0.0.0:50601"
 STREAM_STATUS_SECONDS = 10.0
 STREAM_LATE_WINDOW = 8  # chunks this far behind the current frame are stragglers; further back = sender restarted
@@ -89,6 +95,7 @@ class DoomFrameReader(DoomFrameReaderBase):
         # Native 320x200 stream from Components.FrameStreamer (raw UDP chunks), reassembled on a daemon thread
         self.stream_frames = 0
         self.stream_incomplete = 0
+        self.stream_behind = 0
         self.stream_refused = 0
         self.stream_errors = 0
         self.stream_chunks = 0
@@ -158,6 +165,10 @@ class DoomFrameReader(DoomFrameReaderBase):
         if current.complete():
             self.stream_frames += 1
             self.stream_window_frames += 1
+            if self.stream_last_seq is not None:
+                gap = (current.seq - self.stream_last_seq) & 0xFFFFFFFF
+                if 1 < gap < STREAM_RESTART_GAP:
+                    self.stream_behind += gap - 1
             self.stream_last_seq = current.seq
             self._forward(FRAME_HEADER.pack(PALETTE_MAGIC, current.seq, 256, 3) + current.palette)
             self._forward(FRAME_HEADER.pack(FRAME_MAGIC, current.seq, STREAM_WIDTH, STREAM_HEIGHT)
@@ -166,7 +177,7 @@ class DoomFrameReader(DoomFrameReaderBase):
             now = time.monotonic()
             if now - self.stream_window_start >= STREAM_STATUS_SECONDS:
                 fps = self.stream_window_frames / (now - self.stream_window_start)
-                print(f"frameStream: frames={self.stream_frames} incomplete={self.stream_incomplete} "
+                print(f"frameStream: frames={self.stream_frames} incomplete={self.stream_incomplete} behind={self.stream_behind} "
                       f"refused={self.stream_refused} errors={self.stream_errors} "
                       f"chunks={self.stream_chunks} bytes={self.stream_bytes} lastSeq={self.stream_last_seq} "
                       f"{fps:.1f} fps", flush=True)

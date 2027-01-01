@@ -8,6 +8,8 @@ Run after building the deployment and its Python module (`fprime-util generate n
 in DoomSatellite/DoomCoprocessor, `cmake --build build-fprime-automatic-native --target fprime_py`):
     pytest DoomSatellite/Components/DoomKeyBridge/test/int/key_bridge_test.py
 DOOM_COPROCESSOR_MAIN names fsw_main.py when it is not under build-artifacts/python.
+
+All tests but the last run the bridge with DOOM_KEY_REFRESH=0, so that each hub call is a key change.
 """
 import os
 import pathlib
@@ -38,7 +40,7 @@ RELEASE_WINDOW = (KEY_TIMEOUT_SECONDS, KEY_TIMEOUT_SECONDS + CHECK_SECONDS + 0.1
 class Bridge:
     """A running DoomCoprocessor, its key port and the hub datagrams it sends"""
 
-    def __init__(self, timeout=None):
+    def __init__(self, timeout=None, refresh=False):
         self.hub = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.hub.bind(("127.0.0.1", 0))
         self.keys = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -54,7 +56,8 @@ class Bridge:
             [sys.executable, str(FSW_MAIN), "-a", "127.0.0.1", "-p", str(self.hub.getsockname()[1]),
              "-u", str(ports[0]), "-k", f"127.0.0.1:{ports[1]}", "-s", "none"],
             cwd=FSW_MAIN.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            env=dict(os.environ, **({"DOOM_KEY_TIMEOUT": str(timeout)} if timeout is not None else {})))
+            env=dict(os.environ, DOOM_KEY_REFRESH="1" if refresh else "0",
+                     **({"DOOM_KEY_TIMEOUT": str(timeout)} if timeout is not None else {})))
         for line in self.process.stdout:  # the bridge's socket is bound once this line is printed
             if "keyBridge: listening" in line:
                 break
@@ -230,5 +233,29 @@ def test_time_out_can_be_set():
         seen = running.collect(1.0)
         assert calls(seen) == [("down", FORWARD), ("up", FORWARD)]
         assert 0.3 <= [when for when, kind, _ in seen if kind == "up"][0] - pressed <= 0.3 + CHECK_SECONDS + 0.1
+    finally:
+        running.close()
+
+
+def test_held_keys_are_sent_again_for_the_watchdog():
+    """With the refresh on (the default), the key-down of a held key goes over the hub every 0.1 s until it is let go"""
+    if not FSW_MAIN.exists():
+        pytest.skip(f"{FSW_MAIN} not built")
+    running = Bridge(refresh=True)
+    try:
+        running.collect(0.3)  # what is left of the probe
+        running.send(1, FORWARD)
+        seen = [(when, kind) for when, kind, code in hold(running, 2.0, confirm=[FORWARD]) if code == FORWARD]
+        assert {kind for _, kind in seen} == {"down"}
+        gaps = [after[0] - before[0] for before, after in zip(seen[1:], seen[2:])]
+        assert len(seen) >= 15 and max(gaps) < 0.3  # KeyWatchdog lets go 0.4 s after the last one
+        running.send(0, FORWARD)
+        assert calls(running.collect(0.5))[-1] == ("up", FORWARD)
+        assert running.collect(0.5) == []  # no key-down after the release
+
+        running.send(1, FIRE)  # a sender that dies: the key-downs stop with the time-out release
+        seen = calls(running.collect(RELEASE_WINDOW[1] + 0.3))
+        assert seen[-1] == ("up", FIRE) and set(seen[:-1]) == {("down", FIRE)}
+        assert calls(running.collect(0.5)) == []
     finally:
         running.close()

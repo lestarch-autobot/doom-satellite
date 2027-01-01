@@ -14,7 +14,7 @@ datagram that is lost, would leave a key down for good. The bridge keeps, for ev
 released, the arrival time of the last press datagram for it:
 
 - **Press of a key that is not held:** forwarded as a key-down.
-- **Press of a key that is held:** confirms the key (restarts its timer) and is not forwarded. The engine acts on
+- **Press of a key that is held:** confirms the key (restarts its timer) and is not forwarded as such. The engine acts on
   every key-down it is given: in the menus a second key-down is a second action, and `PAUSE` toggles.
 - **Release of a held key:** forwarded as a key-up.
 - **Release of a key that is not held:** forwarded once if the bridge has not released that key since the key was
@@ -47,11 +47,15 @@ and 1.1 s after its last press datagram.
 One second is a compromise that prefers letting go: at 30 engine tics a second it is 30 tics of a key held after its
 sender died.
 
-### Not covered here
+### Coprocessor or link lost: KeyWatchdog
 
-The bridge cannot release anything when its own process, the coprocessor or the link to DoomFlight is lost; the keys
-held in the engine at that moment stay down until a bridge comes back and a sender releases them. Covering that needs
-the check on DoomFlight.
+The bridge cannot release anything when its own process, the coprocessor or the link to DoomFlight is lost.
+`Components::KeyWatchdog` on DoomFlight covers that: it releases a key 0.40 to 0.50 s after the last key-down for it.
+So, with every check (0.1 s), the bridge sends the key-down of each key still held over the hub again; the watchdog
+absorbs these and the engine sees one press. They are not counted in `KeysSent`.
+
+DoomFlight firmware without `KeyWatchdog` (4135b3f and before) would hand every one of these to the engine as a new
+press. With such firmware the bridge must be started with `DOOM_KEY_REFRESH=0`.
 
 | Name | Kind | Description |
 | --- | --- | --- |
