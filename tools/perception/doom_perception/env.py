@@ -55,7 +55,7 @@ def key_events(old, new):
 
 
 class DoomEnv:
-    def __init__(self, wad, episode=1, map_=1, skill=3, fps=30.0):
+    def __init__(self, wad, episode=1, map_=1, skill=3, fps=30.0, monsters=True):
         self._lib = lib = C.CDLL(os.environ.get("DOOMENV_LIB", str(_LIB)))
         lib.env_teleport.argtypes = [C.c_float] * 3
         self._ms, self._frames, self._held = 1000.0 / fps, 0, set()
@@ -65,6 +65,8 @@ class DoomEnv:
             fn.restype = C.POINTER(ctype)
             return np.ctypeslib.as_array(fn(), shape)
 
+        if not monsters:
+            lib.env_no_monsters()
         if lib.env_init(str(wad).encode(), episode, map_, skill):
             lib.env_error.restype = C.c_char_p
             raise ValueError(lib.env_error().decode(errors="replace"))
@@ -76,6 +78,7 @@ class DoomEnv:
         self.masks = view("env_masks", C.c_ubyte, (VIEW_H, W))
         self.wall_depth = view("env_wall_depth", C.c_float, (W,))
         self.block_depth = view("env_block_depth", C.c_float, (W,))
+        self.drop_depth = view("env_drop_depth", C.c_float, (W,))
         self.wall_kind = view("env_wall_kind", C.c_ubyte, (W,))
         self.block_kind = view("env_block_kind", C.c_ubyte, (W,))
         self.slime = view("env_slime", C.c_ubyte, (42, 80))

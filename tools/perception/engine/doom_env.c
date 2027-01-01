@@ -53,7 +53,7 @@ typedef struct {
 static unsigned clock_ms;
 static unsigned char palette_index[W * 200];
 static unsigned char masks[VIEW_H][W];
-static float wall_depth[W], block_depth[W];
+static float wall_depth[W], block_depth[W], drop_depth[W];
 static unsigned char wall_kind[W], block_kind[W];
 static int wall_top[W], wall_bottom[W];
 static Sprite visible[MAXVISSPRITES];
@@ -143,6 +143,7 @@ static unsigned char slime[42][80];
 static void label_walls(void) {
     memset(wall_depth, 0, sizeof wall_depth);
     memset(block_depth, 0, sizeof block_depth);
+    memset(drop_depth, 0, sizeof drop_depth);
     memset(wall_kind, 0, sizeof wall_kind);
     memset(block_kind, 0, sizeof block_kind);
     for (drawseg_t* s = drawsegs; s < ds_p; s++) {
@@ -161,6 +162,15 @@ static void label_walls(void) {
             if (b->floorheight - f->floorheight > PLAYER_MAX_STEP || ceiling - floor < PLAYER_HEIGHT) {
                 blocks = 1;
                 if (kind == WALL) kind = LEDGE;
+            }
+        }
+        // A step down too tall to climb back up: what lies below may not be in the picture at all.
+        if (!blocks && f->floorheight - b->floorheight > PLAYER_MAX_STEP) {
+            for (int x = s->x1; x <= s->x2 && x < W; x++) {
+                const float scale = (float)s->scale1 + (float)s->scalestep * (float)(x - s->x1);
+                if (x < 0 || scale <= 0) continue;
+                const float z = (float)projection / scale;
+                if (drop_depth[x] == 0 || z < drop_depth[x]) drop_depth[x] = z;
             }
         }
         // What fills the picture at eye height: solid walls, grates, tall ledges and low ceilings.
@@ -279,6 +289,10 @@ static void label_slime(void) {
 
 const unsigned char* env_slime(void) { return &slime[0][0]; }
 
+static int no_monsters;
+// For diagnosis flights only: an empty level shows where the route fails without the fighting getting in the way.
+void env_no_monsters(void) { no_monsters = 1; }
+
 int deh_apply(const char* text, size_t size, char* why, size_t why_size);
 static char init_error[200];
 
@@ -310,7 +324,8 @@ static int patch_chex(const char* wad) {
 // Returns 0 once the engine is running, else nonzero with the reason in env_error().
 int env_init(const char* wad, int episode, int map, int skill) {
     static char e[4], m[4], k[4];
-    static char* argv[] = {"doom", "-iwad", 0, "-nosound", "-skill", k, "-warp", e, m, 0};
+    static char* argv[] = {"doom", "-iwad", 0, "-nosound", "-skill", k, "-warp", e, m, 0, 0};
+    if (no_monsters) argv[9] = "-nomonsters";
     if (patch_chex(wad))
         return 1;
     argv[2] = strdup(wad);
@@ -318,7 +333,7 @@ int env_init(const char* wad, int episode, int map, int skill) {
     snprintf(m, sizeof m, "%d", map);
     snprintf(k, sizeof k, "%d", skill);
     singletics = true;  // one game tic per frame, as DoomEngine runs it on the Teensy
-    doomgeneric_Create(episode ? 9 : 4, argv);  // without a level it runs the demo loop, as the Teensy does at boot
+    doomgeneric_Create((episode ? 9 : 4) + (episode && no_monsters), argv);  // without a level it runs the demo loop, as the Teensy does at boot
     return 0;
 }
 
@@ -448,6 +463,7 @@ const unsigned char* env_pixels(void) { return palette_index; }
 const unsigned char* env_masks(void) { return &masks[0][0]; }
 const float* env_wall_depth(void) { return wall_depth; }
 const float* env_block_depth(void) { return block_depth; }
+const float* env_drop_depth(void) { return drop_depth; }
 const unsigned char* env_wall_kind(void) { return wall_kind; }
 const unsigned char* env_block_kind(void) { return block_kind; }
 const int* env_wall_top(void) { return wall_top; }

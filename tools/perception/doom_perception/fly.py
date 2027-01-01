@@ -23,7 +23,7 @@ def true_percept(env, state):
     objects = [dict(score=1.0, cls=int(o["cls"]), x=float(o["cx"]), y=float(o["cy"]), width=float(o["w"]), depth=float(o["depth"]))
                for o in r["objects"] if o["cls"] >= 0 and not o["faint"]]  # fmt: skip
     return dict(wall=np.where(r["wall"] > 0, r["wall"], 2000), wall_kind=r["wall_kind"], block=np.where(r["block"] > 0, r["block"], 2000),
-                block_kind=r["block_kind"], objects=objects, slime=r["slime"] / 16)  # fmt: skip
+                block_kind=r["block_kind"], objects=objects, slime=r["slime"] / 16, drop=r["drop"])
 
 
 class KeyLink:
@@ -41,10 +41,13 @@ class KeyLink:
             self.env.hold(self.queue.pop(0)[1])
 
 
+KINDS = ["", "explore", "probe", "door", "switch", "key", "tread"]
+
+
 def fly(job):
     a, map_, seed = job
     rng = np.random.default_rng(seed)
-    env = DoomEnv(a.wad, 1, map_, a.skill)
+    env = DoomEnv(a.wad, 1, map_, a.skill, monsters=not a.no_monsters)
     link, hud = KeyLink(env, rng, a.delay), Hud(a.wad)
     for _ in range(45 + int(rng.integers(0, 40))):
         s = env.step()
@@ -76,7 +79,8 @@ def fly(job):
         keys, gap = wiggle(len(log)) if locate else None, 1
         if keys is None:
             keys = pilot.step(pose, percept, numbers)
-        log.append((s.x, s.y, s.angle, *pose, s.health, s.ammo, s.kills, s.leveltime, sum(1 << (k & 15) for k in keys)))
+        log.append((s.x, s.y, s.angle, *pose, s.health, s.ammo, s.kills, s.leveltime, sum(1 << (k & 15) for k in keys), s.keys, s.z, s.sector_special,
+                    pilot.world.slime[tuple(pilot.world.cell(pose[:2]))], KINDS.index(pilot.goal_kind), *(pilot.goal if pilot.goal is not None else (0, 0))))  # fmt: skip
         if a.record:
             frames.append((env.pixels.copy(), sorted(keys), percept))
         if locate:
@@ -153,6 +157,7 @@ def main():
     p.add_argument("--out")
     p.add_argument("--record", action="store_true")
     p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--no-monsters", action="store_true", help="diagnosis only: an empty level, to look at the route alone")
     a = p.parse_args()
     a.pose = a.pose or ("filter" if a.weights else "truth")
     fix_addresses()
