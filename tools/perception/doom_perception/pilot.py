@@ -13,6 +13,7 @@ BARREL, BLAST = 5, 128.0  # object class, and the damage of a barrel exploding r
 DOUBT = 16.0  # map units by which a barrel may be closer than it seems
 FIST = 64.0  # reach of a punch
 CENTRE = slice(COLUMNS // 2 - 4, COLUMNS // 2 + 4)
+KEEP_OFF, TURN_ROUND = 96.0, 75  # enemies that strike only from close by: back away inside this distance, and turn this many frames after a blow from out of sight
 REACH = 48  # press Use this close; the engine reaches 64, but distances are read a little short
 
 
@@ -21,7 +22,7 @@ def wrap(a):
 
 
 class Pilot:
-    def __init__(self, pose, seed=0, delay_frames=2):
+    def __init__(self, pose, seed=0, delay_frames=2, close_foes=False):
         self.world = World(*pose[:2])
         self.rng = np.random.default_rng(seed)
         self.delay = delay_frames
@@ -40,6 +41,7 @@ class Pilot:
         self.lost = False  # the believed position is off the map
         self.dodging = 0  # frames spent getting a barrel out of the line of fire
         self.stuck_doors = []  # where a door did not open
+        self.close_foes, self.health, self.turn_round = close_foes, None, 0  # Game.close_foes; the last health read; turning to find an enemy until this frame
         self.through = None  # a door just opened: where from, which way, how far, and when to stop waiting for it
 
     def step(self, pose, percept, hud):
@@ -57,7 +59,11 @@ class Pilot:
         self.world.miss_barrels(pose, percept["block"])
         self.track = [*self.track[-60:], np.array(pose[:2])]
         self._feel(pose)
+        if self.close_foes:
+            self._struck(percept, hud)
         keys = self._fight(pose, percept, hud)
+        if keys is None and self.t < self.turn_round:
+            keys = {LEFT}
         if keys is None:
             keys = self._travel(pose, percept)
         ahead = float(np.median(percept["block"][CENTRE]))
@@ -138,9 +144,21 @@ class Pilot:
             return keys | {DOWN, STRAFE_R if barrel > 0 else STRAFE_L} if self.dodging < 60 else None
         if abs(error) < max(np.radians(FIRE_DEG), 0.35 * foe["width"] / 160):
             keys |= {FIRE}
+        if self.close_foes and foe["depth"] < KEEP_OFF and self.dry <= 10:  # it cannot hurt from further off; the fist has to stay close
+            keys |= {DOWN}
         if foe["depth"] < 500 and self.t // 25 % 3:
             keys |= {STRAFE_L if self.t // 25 % 2 else STRAFE_R}
         return keys
+
+    def _struck(self, percept, hud):
+        """Health lost with no enemy in the picture: one stands beside or behind, so turn to find it."""
+        health, before = hud.get("health"), self.health
+        if health is None:
+            return
+        self.health = health
+        if before is not None and health < before and self.t >= self.turn_round:
+            if not any(o["cls"] < 5 and o["depth"] < 200 for o in percept["objects"]):
+                self.turn_round = self.t + TURN_ROUND
 
     def _choose(self, pose):
         clusters, probes, reach, route = self.world.plan(pose)

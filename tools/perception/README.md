@@ -103,10 +103,35 @@ was given away free but has no open licence, so you need the right to use it, an
    python -m doom_perception.play --wad ~/chex/chex.wad --weights doom_perception/net_chex.pt --new-game
    ```
 
-How well it plays: poorly. It walks, opens doors and fights, but rarely finishes. Chex Quest's E1M1 needs a blue and then a red key, and
-this player has no rule for keys yet. An earlier Chex network finished 2 of 48 test flights of E1M1 from pictures (26 died, 20 ran out of
-the 300 s). `net_chex.pt` is a later one that finds more of E1M1's exit switch in pictures (76% of its columns against 65%) and has not yet been
-flown 48 times on this code. It trained on E1M2 to E1M5 and on pictures made before `chex.deh` was applied.
+How well it plays: poorly. It walks, opens doors and fights, but rarely finishes: about 1 flight in 14. Chex Quest's E1M1 needs a blue
+and then a red key, and this player has no rule for keys yet.
+
+E1M1 from pictures and keys only, `net_chex.pt`, 300 s a flight, two sets of 48 starts, on this code:
+
+| Starts | Pilot | Finished | Died | Out of time |
+| --- | --- | --- | --- | --- |
+| 3000-3047 | without the close-enemy rule | 4 | 29 | 15 |
+| 3000-3047 | with it (as shipped) | 5 | 16 | 27 |
+| 4000-4047 | without the close-enemy rule | 1 | 30 | 17 |
+| 4000-4047 | with it (as shipped) | 2 | 17 | 29 |
+| all 96 | without the close-enemy rule | 5 | 59 | 32 |
+| all 96 | with it (as shipped) | 7 | 33 | 56 |
+| 4000-4047, 10% of pictures missed | without the close-enemy rule | 2 | 20 | 26 |
+| 4000-4047, 10% of pictures missed | with it (as shipped) | 1 | 12 | 35 |
+
+Do not read one set as the rate: the second set finishes 1 or 2 of 48, and the same pilot without the rule finished 0 of 48 on it when
+flown on an earlier merge of this code (4 of 96 over both sets, 55 died; with the rule 7 of 96, 37 died).
+
+The close-enemy rule is for Chex Quest only (`close_foes` in `games.py`; DOOM's pilot never runs it). Chex's common enemies strike
+only from close by, and most deaths came from one standing beside or behind the player, outside the picture. So after losing health with
+no enemy in view the pilot turns for up to 2.5 s to find it, and it backs away while shooting at an enemy nearer than 96 units. The
+rule cuts deaths by almost half and adds few finishes: the flights it saves mostly run out of time instead.
+
+Live, `play` against `standin` (12 runs each, one of each side by side, 300 s): without the rule 1 finished, 3 died, 8 ran out of
+time; with it 2 finished, 3 died, 7 ran out of time. Twelve runs are too few to show the fewer deaths; the time per picture is the same
+(median 21 ms, 95th percentile 44 ms on four shared cores).
+
+`net_chex.pt` trained on E1M2 to E1M5 and on pictures made before `chex.deh` was applied.
 
 ## Setup for the Linux engine
 

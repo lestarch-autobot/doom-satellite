@@ -13,6 +13,7 @@ from multiprocessing.pool import ThreadPool
 import numpy as np
 
 from .env import WEIGHTS, DoomEnv, palette
+from .games import game
 from .hud import Hud
 from .labels import record
 from .pilot import Pilot
@@ -49,7 +50,7 @@ def fly(job):
     for _ in range(45 + int(rng.integers(0, 40))):
         s = env.step()
     start = np.array([s.x, s.y, s.angle])
-    pilot, pose = Pilot(start, seed), start
+    pilot, pose = Pilot(start, seed, close_foes=game(a.wad).close_foes), start
     see = locate = None
     if a.weights:
         import torch

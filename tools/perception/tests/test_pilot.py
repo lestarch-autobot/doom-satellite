@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from doom_perception import env, localize, pilot
+from doom_perception import env, games, localize, pilot
 from doom_perception.labels import COLUMN_X
 from doom_perception.localize import LATEST, Localizer, wiggle
 from doom_perception.world import World
@@ -46,6 +46,50 @@ class PilotKeys(unittest.TestCase):
             seen = view(900.0, [dict(cls=0, depth=enemy, x=159.5, width=40.0), dict(cls=pilot.BARREL, depth=barrel, x=159.5, width=30.0)])
             p = pilot.Pilot(pose)
             self.assertFalse(any(env.FIRE in p.step(pose, seen, hud) for _ in range(30)))
+
+    def test_struck_from_out_of_sight_it_turns_round_only_where_enemies_strike_from_close_by(self):
+        full, hurt = dict(health=100, ammo=50, armor=0), dict(health=88, ammo=50, armor=0)
+        p = pilot.Pilot((0.0, 0.0, 0.0), close_foes=True)
+        p.step((0.0, 0.0, 0.0), view(400.0), full)
+        p.step((0.0, 0.0, 0.0), view(400.0), {**hurt, "health": None})  # an unread number is not a blow
+        self.assertEqual(p.turn_round, 0)
+        p.step((0.0, 0.0, 0.0), view(400.0), hurt)
+        self.assertEqual(p.turn_round, p.t + pilot.TURN_ROUND)
+        for _ in range(pilot.TURN_ROUND - 1):
+            self.assertEqual(p.step((0.0, 0.0, 0.0), view(400.0), hurt), {env.LEFT})
+        seen = pilot.Pilot((0.0, 0.0, 0.0), close_foes=True)  # the enemy that struck is in the picture: fight it instead
+        foe = dict(cls=0, depth=60.0, x=40.0, width=40.0)
+        seen.step((0.0, 0.0, 0.0), view(400.0, [foe]), full)
+        seen.step((0.0, 0.0, 0.0), view(400.0, [foe]), hurt)
+        self.assertEqual(seen.turn_round, 0)
+
+    def test_backs_away_from_an_enemy_close_by_unless_the_fist_is_out(self):
+        foe, hud = dict(cls=0, depth=60.0, x=159.5, width=40.0), dict(health=100, ammo=50, armor=0)
+        for depth, ammo, backs in ((60.0, 50, True), (150.0, 50, False), (60.0, None, False)):
+            p = pilot.Pilot((0.0, 0.0, 0.0), close_foes=True)
+            keys = [p.step((0.0, 0.0, 0.0), view(400.0, [{**foe, "depth": depth}]), {**hud, "ammo": ammo}) for _ in range(40)]
+            self.assertEqual(all(env.DOWN in k for k in keys[20:]), backs)
+            self.assertEqual(any(env.DOWN in k for k in keys[20:]), backs)
+
+    def test_doom_never_reaches_the_rule_for_close_enemies(self):
+        self.assertFalse(games.game("/x/doom1.wad").close_foes)
+        self.assertTrue(games.game("/x/chex.wad").close_foes)
+        foe = dict(cls=0, depth=60.0, x=159.5, width=40.0)
+        with unittest.mock.patch.object(pilot.Pilot, "_struck", side_effect=AssertionError("reached")):
+            p = pilot.Pilot((0.0, 0.0, 0.0))
+            for i in range(120):
+                keys = p.step((0.0, 0.0, 0.0), view(400.0, [foe] if i > 60 else []), dict(health=100 - i // 10, ammo=50, armor=0))
+                self.assertNotIn(env.DOWN, keys if i > 60 else ())
+        self.assertEqual((p.turn_round, p.health), (0, None))
+
+    def test_a_new_level_starts_the_rule_afresh(self):
+        old = pilot.Pilot((0.0, 0.0, 0.0), close_foes=True)
+        old.step((0.0, 0.0, 0.0), view(400.0), dict(health=100, ammo=50, armor=0))
+        old.step((0.0, 0.0, 0.0), view(400.0), dict(health=80, ammo=50, armor=0))
+        self.assertGreater(old.turn_round, 0)
+        new = pilot.Pilot((0.0, 0.0, 0.0), close_foes=True)  # play.py makes one for each level
+        new.step((0.0, 0.0, 0.0), view(400.0), dict(health=40, ammo=50, armor=0))  # less than the last level began with
+        self.assertEqual((new.turn_round, new.health), (0, 40))
 
     def test_forgets_a_barrel_that_is_gone(self):
         p, hud = pilot.Pilot((0.0, 0.0, 0.0)), dict(health=100, ammo=50, armor=0)

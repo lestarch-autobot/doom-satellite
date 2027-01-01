@@ -11,6 +11,7 @@ import numpy as np
 import torch
 
 from .env import DOWN, ENTER, ESCAPE, FIRE, LEFT, RIGHT, SHIFT, STRAFE_L, STRAFE_R, UP, USE, VIEW_H, WEIGHTS, key_events, palette
+from .games import game
 from .hud import Hud
 from .link import KEY, FrameInput, address, ahead
 from .localize import Localizer, wiggle
@@ -219,7 +220,7 @@ def main():
             facts, numbers = see(frame), hud.read(frame)
             seen = time.monotonic()
             if where is None:
-                where, pilot = Localizer(START, pal), Pilot(START)
+                where, pilot = Localizer(START, pal), Pilot(START, close_foes=game(a.wad).close_foes)
             pose = where.update(frame, facts, frames=min(gap, MAX_GAP))
             placed = time.monotonic()
             pilot.delay = where.delay
