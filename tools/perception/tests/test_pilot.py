@@ -104,6 +104,52 @@ class PilotKeys(unittest.TestCase):
             self.assertEqual(env.DOWN in keys[-1], not fires)
 
 
+class TurnToABlow(unittest.TestCase):
+    """Hit from out of view, the pilot turns the way the marine's face looks."""
+
+    def fly(self, faces, percept=None, ammo=50):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        return [set(p.step((0.0, 0.0, 0.0), percept or view(400.0), dict(health=80, ammo=ammo, armor=0, face=f))) for f in faces]
+
+    def turns(self, keys):
+        return [k & {env.LEFT, env.RIGHT} for k in keys]
+
+    def test_turns_the_way_the_face_looks(self):
+        for look, key in (("left", env.LEFT), ("right", env.RIGHT)):
+            self.assertTrue(all(t == {key} for t in self.turns(self.fly([look] * 20))))
+
+    def test_other_faces_and_bad_values_start_no_turn(self):
+        calm = self.turns(self.fly([None] * 20))
+        for look in ("ahead", "up", 3, b"left", ["left"]):  # "ahead" is also the face for a floor that hurts
+            self.assertEqual(self.turns(self.fly([look] * 20)), calm)
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        p.step((0.0, 0.0, 0.0), view(400.0), dict(health=80, ammo=50, armor=0))  # no face at all
+        self.assertEqual(p.turning, 0)
+
+    def test_an_enemy_in_view_comes_first(self):
+        foe = dict(cls=0, depth=200.0, x=159.5, width=40.0)
+        keys = self.fly(["left"] * 30, view(400.0, [foe]))
+        self.assertTrue(any(env.FIRE in k for k in keys))
+        self.assertFalse(any(env.LEFT in k for k in keys))
+        self.assertEqual(self.fly(["left"] * 30, view(400.0, [foe]), ammo=0), self.fly([None] * 30, view(400.0, [foe]), ammo=0))
+
+    def test_a_turn_that_finds_nothing_ends_and_rests(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        held = []
+        for _ in range(4 * (pilot.TURN_FRAMES + pilot.TURN_REST)):
+            p.step((0.0, 0.0, 0.0), view(400.0), dict(health=80, ammo=50, armor=0, face="left"))
+            held.append(p.turning > 0)
+        self.assertLessEqual(p.turning, pilot.TURN_FRAMES)
+        runs = "".join("1" if h else "0" for h in held).split("0")
+        self.assertLessEqual(max(map(len, runs)), pilot.TURN_FRAMES)
+        self.assertGreaterEqual(held.count(False), 3 * pilot.TURN_REST)
+
+    def test_the_turn_key_is_let_go_when_the_face_looks_away(self):
+        keys = self.turns(self.fly(["left"] * 10 + [None] * 10))
+        calm = self.turns(self.fly([None] * 20))
+        self.assertEqual(keys[10:], calm[10:])
+
+
 class Doors(unittest.TestCase):
     """The pilot faces a door 50 units ahead along x, with its goal on the door."""
 
