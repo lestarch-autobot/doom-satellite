@@ -71,6 +71,10 @@ $D --wad $WAD --out data/train/g --frames 24000 --shards 8 --seed 202 --shuffle
 $D --wad $WAD --out data/train/h --frames 36000 --shards 12 --seed 203 --facing --swap-switches
 python -m doom_perception.train --data data/train --wad $WAD --out data/net.pt --resume data/first.pt --batch 64 --steps 80000 --lr 1.5e-3
 
+# fights at Ultra-Violence and Nightmare, for the next round; not in net.pt yet
+$D --wad $WAD --out data/train/i --frames 80000 --shards 32 --seed 901 --skills 4 5 --enemies
+$D --wad $WAD --out data/train/j --frames 20000 --shards 8 --seed 902 --skills 4 5 --enemies --shuffle
+
 $D --wad $WAD --out data/test --maps 11 --test-level --frames 6000 --shards 6 --seed 501              # E1M1
 python -m doom_perception.evaluate --data data/test --wad $WAD --weights data/net.pt
 ```

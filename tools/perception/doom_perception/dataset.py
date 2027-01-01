@@ -8,13 +8,13 @@ from multiprocessing import connection
 import numpy as np
 
 from . import env as E
-from .labels import RECORD, record
+from .labels import ENEMIES, RECORD, record, sprite_class
 
 MOVES = [(), (), (E.UP,), (E.UP, E.SHIFT), (E.DOWN,), (E.LEFT,), (E.RIGHT,), (E.UP, E.LEFT), (E.UP, E.RIGHT), (E.STRAFE_L,), (E.STRAFE_R,)]
 
 
 def collect(job):
-    wad, out, maps, frames, seed, shuffle, foreign, facing, swap = job
+    wad, out, maps, frames, seed, shuffle, foreign, facing, swap, skills, enemies = job
     rng = np.random.default_rng(seed)
     env = E.DoomEnv(wad, maps[0] // 10, maps[0] % 10, 4)
     data = np.lib.format.open_memmap(out, "w+", RECORD, (frames,))
@@ -22,7 +22,7 @@ def collect(job):
     while n < frames:
         env.hold(())
         level = int(rng.choice(maps))
-        env.new_game(level % 10, int(rng.integers(1, 5)), level // 10)
+        env.new_game(level % 10, int(rng.choice(skills)) - 1, level // 10)  # the engine counts skills from 0
         env.shuffle_textures(0)
         for _ in range(45):  # past the screen wipe and weapon raise
             state = env.step(labels=False)
@@ -48,10 +48,17 @@ def collect(job):
                 x, y = rng.uniform(box[0], box[2]), rng.uniform(box[1], box[3])
             if not env.teleport(x, y, angle % (2 * np.pi)):
                 continue
+            if enemies:  # turn to an enemy in view and stay while it wakes, walks, shoots and is shot
+                env.step()
+                foes = [s for s in env.sprites(12) if 0 <= sprite_class(s) < len(ENEMIES)]
+                if not foes:
+                    continue
+                foe = foes[rng.integers(len(foes))]
+                env.teleport(x, y, (np.arctan2(foe.gy - y, foe.gx - x) + rng.normal(0, 0.3)) % (2 * np.pi))
             env.set_player(int(rng.integers(20, 200)), int(rng.integers(0, 200)), int(rng.choice([1, 1, 1, 2, 2, 3])))
-            for _ in range(2):
+            for _ in range(8 if enemies else 2):
                 keys = set(MOVES[rng.integers(len(MOVES))])
-                keys |= {E.FIRE} if rng.random() < 0.25 else set()
+                keys |= {E.FIRE} if rng.random() < (0.5 if enemies else 0.25) else set()
                 keys |= {E.USE} if rng.random() < 0.3 else set()
                 env.hold(keys)
                 for _ in range(int(rng.integers(2, 14))):
@@ -83,11 +90,13 @@ def main():
     p.add_argument("--facing", action="store_true", help="only spots looking at a door or switch, which random spots rarely do")
     p.add_argument("--swap-switches", action="store_true", help="draw each switch with the art of a random other one")
     p.add_argument("--test-level", action="store_true", help="allow E1M1 of DOOM's own WAD, which is kept for testing")
+    p.add_argument("--skills", type=int, nargs="+", default=[2, 3, 4, 5], choices=range(1, 6), help="each new game picks one; 4 is Ultra-Violence, 5 Nightmare")
+    p.add_argument("--enemies", action="store_true", help="only spots with an enemy in view, watched for about two seconds of fighting")
     a = p.parse_args()
     if 11 in a.maps and not (a.test_level or a.foreign):
         raise SystemExit("E1M1 is the test level; --test-level makes pictures of it, which must not be trained on")
     a.out.mkdir(parents=True, exist_ok=True)
-    jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i, a.shuffle, a.foreign, a.facing, a.swap_switches) for i in range(a.shards)]
+    jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i, a.shuffle, a.foreign, a.facing, a.swap_switches, a.skills, a.enemies) for i in range(a.shards)]
     ctx, running, dropped = mp.get_context("spawn"), {}, 0
     while jobs or running:
         while jobs and len(running) < a.jobs:
