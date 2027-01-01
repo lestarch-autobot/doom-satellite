@@ -2,6 +2,7 @@
 
 import argparse
 import pathlib
+import shutil
 import time
 
 import numpy as np
@@ -106,7 +107,7 @@ class Frames(torch.utils.data.IterableDataset):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--data", type=pathlib.Path, required=True)
+    p.add_argument("--data", type=pathlib.Path, nargs="+", required=True, help="folders of picture sets")
     p.add_argument("--wad", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--steps", type=int, default=8000)
@@ -116,6 +117,7 @@ def main():
     p.add_argument("--width", type=int, default=32, help="channels in the first layers; a wider network is slower")
     p.add_argument("--far-weight", type=float, default=1.0, help="how much more a missed enemy beyond 300 units costs")
     p.add_argument("--resume")
+    p.add_argument("--stop", type=pathlib.Path, help="the run saves and ends within 100 steps of this file appearing")
     p.add_argument("--slime-only", action="store_true", help="train the slime output and leave everything else as resumed")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = p.parse_args()
@@ -129,7 +131,7 @@ def main():
     opt = torch.optim.AdamW([q for q in net.parameters() if q.requires_grad], a.lr, weight_decay=0.01)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps + 1, pct_start=0.05 if a.resume else 0.1)
     pal = palette(a.wad).astype(np.float32) / 255
-    loader = torch.utils.data.DataLoader(Frames(sorted(a.data.rglob("*.npy")), pal, a.batch, a.steps, a.far_weight), None, num_workers=a.workers, prefetch_factor=4)
+    loader = torch.utils.data.DataLoader(Frames(sorted(f for d in a.data for f in d.rglob("*.npy")), pal, a.batch, a.steps, a.far_weight), None, num_workers=a.workers, prefetch_factor=4)
     start, run = time.time(), None
     for i, b in enumerate(loader):
         b = [t.to(a.device) for t in b]
@@ -144,8 +146,14 @@ def main():
         run = v if run is None else 0.98 * run + 0.02 * v
         if i % 100 == 0:
             print(f"{i} {time.time() - start:.0f}s loss {run[0]:.3f} det {run[1]:.3f} reg {run[2]:.3f} wall {run[3]:.3f} block {run[4]:.3f} compass {np.degrees(run[5]):.2f} slime {run[6]:.4f}", flush=True)
-        if i % 1000 == 999:
+        stop = i % 100 == 0 and a.stop is not None and a.stop.exists()
+        if i % 2000 == 1999 or stop:
             torch.save(net.state_dict(), a.out)
+        if i % 5000 == 4999:
+            shutil.copyfile(a.out, f"{a.out}.{i + 1}")
+        if stop:
+            print(f"stopped at step {i}", flush=True)
+            return
     torch.save(net.state_dict(), a.out)
 
 
