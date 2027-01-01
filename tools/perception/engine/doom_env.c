@@ -291,6 +291,10 @@ void env_shuffle_textures(unsigned seed) {
     for (int i = 1; i < numtextures && n < 2048; i++)
         if (textureheight[i] == 128 * FRACUNIT) full[n++] = i;
     for (int i = 1; i < numtextures; i++) texturetranslation[i] = seed && n ? full[rand() % n] : i;
+    // The renderer reads see-through walls as pictures with holes, which the other textures are not.
+    for (int i = 0; seed && i < numlines; i++)
+        for (int side = 0; (lines[i].flags & ML_TWOSIDED) && side < 2; side++)
+            if (lines[i].sidenum[side] != -1) texturetranslation[sides[lines[i].sidenum[side]].midtexture] = sides[lines[i].sidenum[side]].midtexture;
     for (int i = 0; i < numflats; i++) flattranslation[i] = seed && i != skyflatnum ? rand() % numflats : i;
 }
 

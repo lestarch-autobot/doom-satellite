@@ -1,10 +1,12 @@
 import unittest
+import unittest.mock
+from dataclasses import replace
 
 import numpy as np
 
-from doom_perception import env, pilot
+from doom_perception import env, localize, pilot
 from doom_perception.labels import COLUMN_X
-from doom_perception.localize import Localizer
+from doom_perception.localize import LATEST, Localizer, wiggle
 from doom_perception.world import CELL, MAX_KEYS, N, World
 
 SAFE = {env.UP, env.DOWN, env.LEFT, env.RIGHT, env.STRAFE_L, env.STRAFE_R, env.USE, env.FIRE, env.SHIFT}
@@ -32,6 +34,51 @@ class PilotKeys(unittest.TestCase):
         self.assertTrue(any(env.FIRE in k for k in self.fly(view(400.0, [foe]), dict(health=100, ammo=50, armor=0), 30)))
         self.assertFalse(any(env.FIRE in k for k in self.fly(view(400.0, [foe]), dict(health=100, ammo=0, armor=0), 30)))
 
+    def test_without_a_number_for_ammo_it_only_punches_what_it_can_reach(self):
+        for depth, fights in ((300.0, False), (50.0, True)):
+            foe = dict(cls=0, depth=depth, x=159.5, width=40.0)
+            keys = self.fly(view(400.0, [foe]), dict(health=100, ammo=None, armor=0), 60)
+            self.assertEqual(any(env.FIRE in k for k in keys[20:]), fights)
+
+    def test_does_not_fire_when_the_blast_could_kill(self):
+        for degrees, barrel, enemy, health in ((45, 120.0, 300.0, 30), (0, 90.0, 50.0, 40)):
+            pose, hud = (0.0, 0.0, np.radians(degrees)), dict(health=health, ammo=50, armor=0)
+            seen = view(900.0, [dict(cls=0, depth=enemy, x=159.5, width=40.0), dict(cls=pilot.BARREL, depth=barrel, x=159.5, width=30.0)])
+            p = pilot.Pilot(pose)
+            self.assertFalse(any(env.FIRE in p.step(pose, seen, hud) for _ in range(30)))
+
+    def test_forgets_a_barrel_that_is_gone(self):
+        p, hud = pilot.Pilot((0.0, 0.0, 0.0)), dict(health=100, ammo=50, armor=0)
+        p.step((0.0, 0.0, 0.0), view(900.0, [dict(cls=pilot.BARREL, depth=60.0, x=159.5, width=30.0)]), hud)
+        foe = dict(cls=0, depth=300.0, x=159.5, width=40.0)
+        self.assertTrue(any(env.FIRE in p.step((0.0, 0.0, 0.0), view(900.0, [foe]), hud) for _ in range(60)))
+
+    def test_a_lost_press_does_not_write_a_switch_off(self):
+        p, seen = pilot.Pilot((0.0, 0.0, 0.0)), view(40.0)
+        seen["block_kind"][24:56] = pilot.EXIT
+        for _ in range(12):
+            p.world.update((0.0, 0.0, 0.0), seen["block"], seen["block_kind"], seen["block_sd"])
+        known = lambda: len(p.world.landmarks((pilot.EXIT, pilot.SWITCH), 6, p.world.retry > p.world.t))  # noqa: E731
+        self.assertEqual(known(), 1)
+        p.world.pressed((43.0, 0.0))
+        p.world.pressed((43.0, 24.0))
+        p.world.pressed((43.0, -24.0))
+        self.assertEqual(known(), 0)
+        p.world.t += 460
+        self.assertEqual(known(), 1)
+
+    def test_off_the_map_it_lets_go_of_everything(self):
+        for x in (N * CELL / 2 - 1, N * CELL / 2 + 1, -N * CELL / 2 - 1, float("nan")):
+            p = pilot.Pilot((0.0, 0.0, 0.0))
+            self.assertEqual(p.step((x, 0.0, 0.0), view(), dict(health=100, ammo=50, armor=0)), set())
+            self.assertTrue(p.lost)
+
+    def test_time_at_one_switch_is_not_charged_to_the_next(self):
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        for goal, waits in ((500.0, 120), (-500.0, 120), (500.0, 1)):
+            p.goal, p.goal_kind = np.array([goal, 0.0]), "switch"
+            done = [p._stay(120) for _ in range(waits)]
+        self.assertEqual(done, [True])
 
     def test_steps_away_from_a_close_barrel_in_the_line_of_fire(self):
         foe = dict(cls=0, depth=300.0, x=159.5, width=40.0)
@@ -122,7 +169,7 @@ class Map(unittest.TestCase):
             self.assertTrue(((c >= 2) & (c < N - 2)).all())
             w.mark(w.shut, xy, radius=4)
             self.assertFalse(w.been(xy))
-        self.assertEqual(int(w.shut.sum()), 2 * 7 * 7 + 9 * 9)  # two corners, each a clipped square, and the middle
+        self.assertEqual(int(w.shut.sum()), 3 * 9 * 9)  # two corners and the middle
         far = (N * CELL, N * CELL / 2 - 40, 0.0)  # beyond the edge, looking further out
         w.update(far, np.full(n, 300.0), np.zeros(n, int))
         w.see_slime(far, np.ones((42, 80)), np.full(n, 300.0))
@@ -216,6 +263,43 @@ class Motion(unittest.TestCase):
         _, slow = self.run_keys({env.LEFT}, 5)
         _, more = self.run_keys({env.LEFT}, 7)
         self.assertEqual((slow["h"], more["h"]), (5, 9))
+
+    def test_a_key_change_in_the_middle_of_missed_pictures(self):
+        where = Localizer((0.0, 0.0, 0.0), np.zeros((256, 3), np.uint8))
+        _, f = where._tics(where.bank[0], [(2, (1, env.LEFT)), (4, (0, env.LEFT))], 6)
+        self.assertEqual(f["h"], 2)
+
+    def test_measures_how_late_keys_take_effect(self):
+        """Pictures of a striped wall all round, turned by a made-up engine that takes keys a fixed number of frames late."""
+        stripes = np.random.default_rng(0).integers(0, 256, (200, 4096), np.uint8).repeat(3, axis=1)[:, :4096]
+        columns = np.arctan((159.5 - np.arange(320)) / 160)
+        for late in (1, 3, 5):
+            where = Localizer((0.0, 0.0, 0.0), np.arange(256)[:, None].repeat(3, 1))
+            sent, heading = [], 0.0
+            turner = Localizer((0.0, 0.0, 0.0), np.zeros((256, 3), np.uint8)).bank[0]
+            n = 0
+            while (keys := wiggle(n)) is not None:
+                at = np.round((heading + columns) / (2 * np.pi) * 4096).astype(int) % 4096
+                where.update(stripes[:, at], view(200.0))
+                where.sent(keys)
+                sent.append(keys)
+                now = sent[n - late + 1] if n >= late - 1 else set()
+                turner.down = frozenset(now)
+                _, f = where._tics(turner, (), 1)
+                turner.h, turner.turning = f["h"], f["turning"]
+                heading, n = f["h"] * 2 * np.pi * 320 / 65536, n + 1
+            self.assertEqual(int(np.argmax(where.late)) + 1, late)
+            self.assertEqual(where.bank[0].h, turner.h)
+            self.assertLessEqual(where.delay, LATEST + 1)
+
+    def test_remembers_a_limited_number_of_pictures(self):
+        with unittest.mock.patch.object(localize, "MAX_PLACES", 5):
+            where = Localizer((0.0, 0.0, 0.0), np.arange(256)[:, None].repeat(3, 1))
+            for k in range(60):
+                where.bank = [replace(where.bank[0], p=np.array([100.0 * k, 0.0]))]
+                where.update(np.random.default_rng(k).integers(0, 256, (200, 320), np.uint8), view(200.0))
+                where.sent(())
+            self.assertEqual(len(where.places), 5)
 
 
 if __name__ == "__main__":

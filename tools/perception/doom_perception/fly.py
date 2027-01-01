@@ -8,6 +8,7 @@ import os
 import pathlib
 import sys
 import time
+from multiprocessing.pool import ThreadPool
 
 import numpy as np
 
@@ -26,13 +27,13 @@ def true_percept(env, state):
 
 
 class KeyLink:
-    """Delivers key changes one or two frames late, in order, like the UDP path to the Teensy."""
+    """Delivers key changes one or two frames late, or `delay` more, in order, like the UDP path to the Teensy."""
 
-    def __init__(self, env, rng, late=0.3):
-        self.env, self.rng, self.late, self.queue = env, rng, late, []
+    def __init__(self, env, rng, delay=0, late=0.3):
+        self.env, self.rng, self.delay, self.late, self.queue = env, rng, delay, late, []
 
     def send(self, frame, keys):
-        due = frame + 1 + int(self.rng.random() < self.late)
+        due = frame + 1 + self.delay + int(self.rng.random() < self.late)
         self.queue.append((max(due, self.queue[-1][0] if self.queue else 0), keys))
 
     def deliver(self, frame):
@@ -47,7 +48,7 @@ def fly(job):
     a, map_, seed = job
     rng = np.random.default_rng(seed)
     env = DoomEnv(a.wad, 1, map_, a.skill, monsters=not a.no_monsters)
-    link, hud = KeyLink(env, rng), Hud(a.wad)
+    link, hud = KeyLink(env, rng, a.delay), Hud(a.wad)
     for _ in range(45 + int(rng.integers(0, 40))):
         s = env.step()
     start = np.array([s.x, s.y, s.angle])
@@ -61,15 +62,23 @@ def fly(job):
         torch.set_num_threads(1)
         see = Perceiver(a.weights, palette(a.wad))
     if a.pose == "filter":
-        from .localize import Localizer
+        from .localize import Localizer, wiggle
 
         locate = Localizer(start, palette(a.wad))
-    log, frames, result = [], [], "time"
+    log, frames, result, gap, missed = [], [], "time", 1, np.random.default_rng(seed + 10**6)
     for f in range(int(a.seconds * 30)):
+        if missed.random() < a.miss:  # still busy with the last picture
+            link.deliver(f + 1)
+            s, gap = env.step(), gap + 1
+            continue
         percept = see(env.pixels) if see else true_percept(env, s)
-        pose = locate.update(env.pixels, percept) if locate else np.array([s.x, s.y, s.angle])
+        pose = locate.update(env.pixels, percept, gap) if locate else np.array([s.x, s.y, s.angle])
         numbers = hud.read(env.pixels)
-        keys = pilot.step(pose, percept, numbers)
+        if locate:
+            pilot.delay = locate.delay
+        keys, gap = wiggle(len(log)) if locate else None, 1
+        if keys is None:
+            keys = pilot.step(pose, percept, numbers)
         log.append((s.x, s.y, s.angle, *pose, s.health, s.ammo, s.kills, s.leveltime, sum(1 << (k & 15) for k in keys), s.keys, s.z, s.sector_special,
                     pilot.world.slime[tuple(pilot.world.cell(pose[:2]))], KINDS.index(pilot.goal_kind), *(pilot.goal if pilot.goal is not None else (0, 0))))  # fmt: skip
         if a.record:
@@ -85,6 +94,9 @@ def fly(job):
         if not s.in_level or s.map != map_:
             result = "exit"
             break
+        if pilot.lost:
+            result = "lost"
+            break
     log = np.array(log, np.float64)
     if a.out:
         out = pathlib.Path(a.out)
@@ -96,9 +108,29 @@ def fly(job):
                      block=np.array([q[2]["block"] for q in frames]), log=log,
                      objects=np.array([json.dumps([[o["cls"], o["x"], o["depth"]] for o in q[2]["objects"]]) for q in frames]))  # fmt: skip
     err = np.hypot(log[:, 0] - log[:, 3], log[:, 1] - log[:, 4])
-    return dict(map=map_, seed=seed, result=result, seconds=round(len(log) / 30, 1), kills=int(log[-1, 8]), health=int(log[-1, 6]),
+    return dict(map=map_, seed=seed, sees=pathlib.Path(a.weights).name if a.weights else "truth", pose=a.pose, delay=a.delay, miss=a.miss,
+                result=result, seconds=round((f + 1) / 30, 1), kills=int(log[-1, 8]), health=int(log[-1, 6]),
                 path=round(float(np.hypot(*np.diff(log[:, :2], axis=0).T).sum())), err_median=round(float(np.median(err)), 1),
                 err_p95=round(float(np.percentile(err, 95)), 1), err_max=round(float(err.max()), 1))  # fmt: skip
+
+
+def tell(job, pipe):
+    pipe.send(fly(job))
+
+
+def alone(job):
+    """Fly in a process of its own. The stock engine ends its whole process on an error, which must count as a failed flight."""
+    ctx = mp.get_context("spawn")
+    ours, theirs = ctx.Pipe(duplex=False)
+    worker = ctx.Process(target=tell, args=(job, theirs))
+    worker.start()
+    theirs.close()
+    try:
+        return ours.recv()
+    except EOFError:
+        return dict(map=job[1], seed=job[2], result="crashed")
+    finally:
+        worker.join()
 
 
 def fix_addresses():
@@ -119,16 +151,19 @@ def main():
     p.add_argument("--skill", type=int, default=3)
     p.add_argument("--seconds", type=float, default=180)
     p.add_argument("--weights", nargs="?", const=WEIGHTS, help="use the network, by default the included one; without this perception is engine truth")
-    p.add_argument("--pose", choices=("truth", "filter"), default="truth")
+    p.add_argument("--pose", choices=("truth", "filter"), help="default: the filter with --weights, otherwise engine truth")
+    p.add_argument("--delay", type=int, default=0, help="extra frames before a key takes effect")
+    p.add_argument("--miss", type=float, default=0, help="share of pictures that arrive while the last one is still being worked on")
     p.add_argument("--out")
     p.add_argument("--record", action="store_true")
     p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--no-monsters", action="store_true", help="diagnosis only: an empty level, to look at the route alone")
     a = p.parse_args()
+    a.pose = a.pose or ("filter" if a.weights else "truth")
     fix_addresses()
     jobs, t = [(a, m, s) for m in a.maps for s in range(a.first_seed, a.first_seed + a.seeds)], time.time()
-    with mp.get_context("spawn").Pool(a.jobs, maxtasksperchild=1) as pool:
-        for r in pool.imap(fly, jobs):
+    with ThreadPool(a.jobs) as pool:
+        for r in pool.imap(alone, jobs):
             print(json.dumps(r), flush=True)
     print(f"# {time.time() - t:.0f}s")
 

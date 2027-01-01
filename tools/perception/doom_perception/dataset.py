@@ -23,11 +23,15 @@ def collect(job):
         env.hold(())
         level = int(rng.choice(maps))
         env.new_game(level % 10, int(rng.integers(1, 5)), level // 10)
-        env.shuffle_textures(int(rng.integers(1, 2**31)) if shuffle else 0)
-        if swap:
-            env.swap_switches(int(rng.integers(1, 2**31)))
+        env.shuffle_textures(0)
         for _ in range(45):  # past the screen wipe and weapon raise
             state = env.step(labels=False)
+        if (state.episode, state.map) != (level // 10, level % 10):  # the shareware engine turns any other episode into the first
+            raise SystemExit(f"this WAD has no E{level // 10}M{level % 10}")
+        if shuffle:  # once the level is loaded, because its see-through walls must keep their own texture
+            env.shuffle_textures(int(rng.integers(1, 2**31)))
+        if swap:
+            env.swap_switches(int(rng.integers(1, 2**31)))
         box, corners, fixtures = env.bounds(), env.vertices(), env.fixtures()
         kinds = np.unique(fixtures[:, 0])
         for _ in range(200):
@@ -78,7 +82,10 @@ def main():
     p.add_argument("--foreign", action="store_true", help="not DOOM's own art: keep only the distances")
     p.add_argument("--facing", action="store_true", help="only spots looking at a door or switch, which random spots rarely do")
     p.add_argument("--swap-switches", action="store_true", help="draw each switch with the art of a random other one")
+    p.add_argument("--test-level", action="store_true", help="allow E1M1 of DOOM's own WAD, which is kept for testing")
     a = p.parse_args()
+    if 11 in a.maps and not (a.test_level or a.foreign):
+        raise SystemExit("E1M1 is the test level; --test-level makes pictures of it, which must not be trained on")
     a.out.mkdir(parents=True, exist_ok=True)
     jobs = [(a.wad, a.out / f"shard{i:02d}.npy", a.maps, a.frames // a.shards, a.seed * 1000 + i, a.shuffle, a.foreign, a.facing, a.swap_switches) for i in range(a.shards)]
     ctx, running, dropped = mp.get_context("spawn"), {}, 0

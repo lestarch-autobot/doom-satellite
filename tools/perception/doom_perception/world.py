@@ -7,6 +7,7 @@ from skimage.graph import MCP_Geometric
 from .labels import COLUMN_X, FOCAL
 
 CELL, N = 16.0, 1024  # reaches 8192 units each way from the start, more than any level is across
+EDGE = 8  # cells along the border of the grid that the player must stay out of
 OFF = np.arctan((159.5 - COLUMN_X) / FOCAL)
 KEY_APART, KEY_TAKEN, KEY_SIGHTINGS, MAX_KEYS = 64.0, 24.0, 3, 8
 TAN = (159.5 - COLUMN_X) / FOCAL
@@ -32,16 +33,24 @@ class World:
         self.t = 0
         self.visited = np.zeros((N, N), bool)
         self.tried = np.zeros((N, N), bool)  # walls where Use has been pressed
+        self.retry = np.zeros((N, N), np.int32)  # when a switch there is worth another press, in case the first was lost
+        self.presses = np.zeros((N, N), np.uint8)
         self.shut = np.zeros((N, N), bool)  # supposed doors that never opened
         self.barrels = []
+        self.unseen = []  # for each barrel, frames in a row it should have been in view but was not
         self.used = np.zeros((N, N), bool)  # doorways the player has walked through
         self.stood = np.zeros((N, N), bool)  # where the player has stood since it last picked up a key
         self.keys = []  # keys seen lying about and not yet picked up: place and number of sightings
 
     def cell(self, xy):
-        """Grid cell of a point. Points off the grid, or not numbers, get the nearest cell inside it, so no caller can index outside."""
+        """The cell holding a point, or the nearest one that leaves room around it."""
         c = np.nan_to_num((np.asarray(xy, float) - self.origin) / CELL, nan=N / 2, posinf=N, neginf=0)
-        return np.clip(np.floor(c), 2, N - 3).astype(int)
+        return np.clip(np.floor(c), EDGE // 2, N - 1 - EDGE // 2).astype(int)
+
+    def holds(self, xy):
+        """Is the player's believed position on the map? Off it, nothing here can be trusted."""
+        c = (np.asarray(xy) - self.origin) / CELL
+        return bool(np.all((c > EDGE) & (c < N - EDGE)))
 
     def centre(self, c):
         return self.origin + (np.asarray(c) + 0.5) * CELL
@@ -110,9 +119,20 @@ class World:
     def see_barrel(self, xy):
         for i, b in enumerate(self.barrels):
             if np.hypot(*(b - xy)) < 48:
-                self.barrels[i] = 0.8 * b + 0.2 * xy
+                self.barrels[i], self.unseen[i] = 0.8 * b + 0.2 * xy, 0
                 return
-        self.barrels = (self.barrels + [xy])[-20:]
+        self.barrels, self.unseen = (self.barrels + [xy])[-20:], (self.unseen + [0])[-20:]
+
+    def miss_barrels(self, pose, block):
+        """Forget a barrel that has exploded: two thirds of a second of a clear view of where it stood, without it."""
+        x, y, a = pose
+        for i, b in enumerate(self.barrels):
+            ahead = (b - (x, y)) @ (np.cos(a), np.sin(a))
+            left = (b - (x, y)) @ (-np.sin(a), np.cos(a))
+            if 40 < ahead < 250 and abs(left) < 0.6 * ahead and block[np.argmin(np.abs(TAN - left / ahead))] > ahead - 24:
+                self.unseen[i] += 1
+        keep = [i for i, n in enumerate(self.unseen) if n < 20]
+        self.barrels, self.unseen = [self.barrels[i] for i in keep], [self.unseen[i] for i in keep]
 
     def touch(self, xy, side):
         """The player pushed towards `side` (a unit vector along one map axis) and did not move: something solid is there.
@@ -255,6 +275,14 @@ class World:
         self.shut[:] = False
         self.stood[:] = False
         return True
+
+    def pressed(self, xy):
+        """Use was pressed on this wall. If it is a switch, try again later, waiting longer each time."""
+        c = tuple(self.cell(xy))
+        area = tuple(slice(v - 1, v + 2) for v in c)
+        self.tried[area] = True
+        self.retry[area] = self.t + 450 * 4 ** min(int(self.presses[c]), 3)
+        self.presses[area] = np.minimum(self.presses[area] + 1, 200)
 
     def been(self, xy):
         """Has the player stood here, such as in this doorway, or gone through the door it belongs to?"""

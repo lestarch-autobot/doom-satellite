@@ -28,7 +28,11 @@ ROWS = np.array([44, 52, 60, 66, 72, 78, 84, 90, 96, 102, 108])
 UP_ROW = (84.0 - ROWS)[:, None]
 LOG_WRONG_STEP = -12.0
 LOG_SURE = 2.0  # how far ahead the best heading must be before its picture goes on the map
-LOG_LATE = (np.log(0.7), np.log(0.3))  # a key change takes effect on the next frame, or one later
+LATEST = 6  # most frames between sending a key change and the picture that shows it
+LATE_KEPT = 0.97  # share of the record of such delays kept with each new one, so that it follows the link
+LATE_RARE, LATE_EDGE = 0.05, 0.85  # delays rarer than this are not followed, unless nearly all are as long, or as short, as any followed
+WIGGLE = 100  # pictures spent on turning to and fro at the start, to measure the delay
+MAX_PLACES = 800  # remembered pictures, 0.65 MB each
 LOG_BUMP_NEAR, LOG_BUMP_FAR = -6.0, -12.0
 LOG_THROUGH_WALL = -8.0
 MAP_SHARE = 100.0
@@ -53,6 +57,13 @@ FALL_SPEED = 4.0  # slower than this, falls are not worth considering
 def rotation(a):
     c, s = np.cos(a), np.sin(a)
     return np.array([[c, -s], [s, c]])
+
+
+def wiggle(n):
+    """Keys for the first pictures of a level, and None after them. Standing still, the delay between keys and pictures is plain to see."""
+    if n >= WIGGLE:
+        return None
+    return {LEFT if n // 10 % 2 else RIGHT} if n % 10 < 4 and n < WIGGLE - 10 else set()
 
 
 class WallMap:
@@ -116,6 +127,7 @@ class Guess:
     push: np.ndarray = field(default_factory=lambda: np.zeros(2))  # thrust on the last tic
     air: bool = False  # off the ground: the engine applies neither thrust nor friction
     score: float = 0.0
+    lag: tuple = (0, 0)  # how late the newest key change was, and the frame it took effect on
 
 
 class Localizer:
@@ -123,12 +135,13 @@ class Localizer:
         self.lum = (np.asarray(pal, np.float32) @ np.array([0.3, 0.59, 0.11], np.float32)).astype(np.float32)
         self.a0 = float(pose[2])
         self.bank = [Guess(np.array(pose[:2], float), np.zeros(2), 0, np.eye(4) * 1e-2)]
-        self.keys = deque(maxlen=8)
+        self.keys = deque(maxlen=24)  # number, frame it was sent on, keys
+        self.late, self.counted = np.full(LATEST, 1 / LATEST), None
         self.count = 0  # key states sent so far
         self.prev = None
         self.beam = beam
         self.map = WallMap(pose[:2]) if use_map else None
-        self.frame = 0
+        self.frame = self.tic = 0  # pictures used, and pictures drawn
         self.places = []  # remembered pictures: position, heading step, picture, frame number
         self.solid = deque(maxlen=45)  # obstacle points seen in the last few seconds, in map coordinates
 
@@ -137,20 +150,28 @@ class Localizer:
         g = self.bank[0]
         return np.array([*g.p, self.a0 + g.h * TURN])
 
-    def sent(self, keys):
-        self.keys.append((self.count, frozenset(keys)))
+    @property
+    def delay(self):
+        """Frames from sending a key to the first picture that shows it, as a rule."""
+        return round(float(self.late @ np.arange(1, LATEST + 1) / self.late.sum()) + 0.5)
+
+    def sent(self, keys, after=0):
+        if self.keys and self.keys[-1][1] > self.tic:  # the game stood still while no pictures came
+            self.keys[-1] = (self.keys[-1][0], self.tic, self.keys[-1][2])
+        self.keys.append((self.count, self.tic + after, frozenset(keys)))
         self.count += 1
 
-    def released(self):
-        """Every key was let go after the last `sent`, because pictures stopped arriving."""
-        if self.keys:
-            self.keys[-1] = (self.count - 1, frozenset())
+    def released(self, after):
+        """Every key was let go this many frames after the last picture, because no more arrived."""
+        if self.keys and self.keys[-1][2]:
+            self.sent((), after)
 
     # The engine's movement rules --------------------------------------------------------------------------------------
-    def _tics(self, g, queue, n, air=False):
-        """Run n tics of the engine's player movement, ending in the air or on the ground. Returns displacement and the changed fields."""
-        moved, v, free, h, age, down, queue = np.zeros(2), g.v, g.free, g.h, g.turning, set(g.down), list(queue)
-        for _ in range(n):
+    def _tics(self, g, arrivals, n, air=False):
+        """Run n tics of the engine's player movement, ending in the air or on the ground, with key events arriving as (tic, event)."""
+        moved, v, free, h, age, down, queue = np.zeros(2), g.v, g.free, g.h, g.turning, set(g.down), list(g.queue)
+        for tic in range(n):
+            queue += [event for at, event in arrivals if at == tic]
             while queue:  # each tic reads key events up to and including one release
                 pressed, k = queue.pop(0)
                 (down.add if pressed else down.discard)(k)
@@ -170,24 +191,48 @@ class Localizer:
             v = v * f
         return moved, dict(push=push, air=air, v=v, free=free, h=h, turning=age, down=frozenset(down), queue=tuple(queue))
 
+    def _delays(self):
+        """How likely each delay is, zero for those not worth following."""
+        share = self.late / self.late.sum()
+        if self.frame < WIGGLE:
+            return np.maximum(share, 0.01)
+        kept = np.flatnonzero(share >= LATE_RARE)
+        out = np.where(share >= LATE_RARE, share, 0)
+        for end, beyond in ((kept[0], kept[0] - 1), (kept[-1], kept[-1] + 1)):
+            if share[end] > LATE_EDGE and 0 <= beyond < LATEST:
+                out[beyond] = LATE_RARE
+        return out
+
     def _expand(self, g, frames=1):
         """Everything the engine might have done since the last picture, with how likely each is."""
-        newest, states, seen = self.count - 1, dict(self.keys), {}
-        for late, lp in enumerate(LOG_LATE):
-            i = max(newest - late, g.used)
-            queue = g.queue
-            for j in range(g.used + 1, i + 1):
-                queue += tuple(key_events(states.get(j - 1, frozenset()), states[j]))
-            if queue in seen:
-                seen[queue][1] = np.logaddexp(seen[queue][1], lp)
+        began, seen = self.tic - frames, {}
+        share = self._delays()
+        for late in np.flatnonzero(share) + 1:
+            arrivals, i, before, lag = [], g.used, frozenset(), g.lag
+            for j, sent, keys in self.keys:
+                if j > g.used:
+                    if sent + late > self.tic:
+                        break
+                    at = max(sent + late - began - 1, 0)
+                    events = key_events(before, keys)
+                    arrivals += [(at, e) for e in events]
+                    if events:
+                        lag = (began + 1 + at - sent, began + 1 + at)
+                    i = j
+                before = keys
+            lp, arrivals = np.log(share[late - 1]), tuple(arrivals)
+            if arrivals in seen:
+                seen[arrivals][1] = np.logaddexp(seen[arrivals][1], lp)
             else:
-                seen[queue] = [i, lp]
-        for queue, (i, lp) in seen.items():
+                seen[arrivals] = [i, lp, lag]
+        total = np.logaddexp.reduce([lp for _, lp, _ in seen.values()])
+        for arrivals, (i, lp, lag) in seen.items():
+            lp -= total
             for air, prior in ((False, LOG_LAND), (True, LOG_FALLING)) if g.air else ((False, 0.0), (True, LOG_FALL)):
-                moved, fields = self._tics(g, queue, frames, air)
+                moved, fields = self._tics(g, arrivals, frames, air)
                 if air and not g.air and np.hypot(*moved) < FALL_SPEED:
                     continue
-                yield moved, frames, dict(fields, used=i), lp + prior
+                yield moved, frames, dict(fields, used=i, lag=lag), lp + prior
 
     # Picture against previous picture -----------------------------------------------------------------------------------
     def _align(self, img, depth, ref, turn, move, hold=False, slack=6.0):
@@ -213,6 +258,7 @@ class Localizer:
         z = np.clip(percept["block"], 8, 4000)
         sd = np.clip(percept.get("block_sd", np.full(len(z), 0.03)), 0.02, 0.5)
         self.frame += 1
+        self.tic += frames
         if self.prev is None:
             self._remember(img)
             if self.map:
@@ -273,9 +319,15 @@ class Localizer:
             np.hypot(*(p - g.p)) < 40 and abs((h - g.h + STEPS / 2) % STEPS - STEPS / 2) < 10 for p, h, _, _ in self.places
         ):
             gy, gx = np.gradient(img)
+            if len(self.places) == MAX_PLACES:
+                del self.places[int(np.argmax([np.hypot(*(p - g.p)) for p, *_ in self.places]))]
             self.places.append((g.p, g.h, (img, gx, gy), self.frame))
         close = z < 90
         g = self.bank[0]
+        if g.lag[0] and g.lag[1] <= self.tic - 4 and g.lag != self.counted:  # the pictures since then have settled how late that change was
+            self.late *= LATE_KEPT
+            self.late[min(g.lag[0], LATEST) - 1] += 1
+            self.counted = g.lag
         self.solid.append(g.p + np.stack([z, z * WallMap.TANGENT], 1)[close] @ rotation(self.a0 + g.h * TURN).T)
         self._remember(img)
         return self.pose

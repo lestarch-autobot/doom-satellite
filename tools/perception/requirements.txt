@@ -1,8 +1,18 @@
-numba
-numpy
-onnx
-onnxruntime
-pillow
-scikit-image
-scipy
-torch
+# Exact versions, from `uv pip compile --universal --python-version 3.10`, so that a later install runs the same code.
+numba==0.68.1
+numpy==2.2.6 ; python_full_version < '3.11'
+numpy==2.4.6 ; python_full_version == '3.11.*'
+numpy==2.5.5 ; python_full_version >= '3.12'
+onnx==1.23.2 ; python_full_version < '3.11'
+onnx==1.24.0 ; python_full_version >= '3.11'
+onnxruntime==1.23.2 ; python_full_version < '3.11'
+onnxruntime==1.32.0 ; python_full_version >= '3.11'
+pillow==12.3.0 ; python_full_version < '3.11'
+pillow==13.0.0 ; python_full_version >= '3.11'
+scikit-image==0.25.2 ; python_full_version < '3.11'
+scikit-image==0.26.0 ; python_full_version >= '3.11'
+scipy==1.15.3 ; python_full_version < '3.11'
+scipy==1.17.1 ; python_full_version == '3.11.*'
+scipy==1.18.1 ; python_full_version >= '3.12'
+torch==2.14.1 ; python_full_version < '3.11'
+torch==2.16.0 ; python_full_version >= '3.11'

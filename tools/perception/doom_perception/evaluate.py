@@ -78,7 +78,9 @@ def main():
     p.add_argument("--threshold", type=float, nargs="+", default=[0.4])
     a = p.parse_args()
     files = sorted(a.data.glob("*.npy"))
-    frames = np.concatenate([np.load(f, mmap_mode="r")[: a.frames // len(files)] for f in files])
+    frames = np.concatenate([np.load(f, mmap_mode="r")[: max(a.frames // len(files), 1)] for f in files])
+    frames = frames[frames["map"] > 0]  # an unfinished shard ends in blank records
+    print("maps", *np.unique(frames["map"]), "in", a.data)
     see = Perceiver(a.weights, palette(a.wad))
     for t in a.threshold:
         print(f"threshold {t}")

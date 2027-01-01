@@ -30,7 +30,10 @@ def main():
     for seq in range(int(a.seconds * 30)):
         try:
             while True:
-                magic, pressed, code = KEY.unpack(keys.recv(64)[: KEY.size])
+                d = keys.recv(64)
+                if len(d) < KEY.size:
+                    continue
+                magic, pressed, code = KEY.unpack_from(d)
                 if magic == b"DKEY" and code != ord("y"):
                     env.press(pressed, code)
         except BlockingIOError:

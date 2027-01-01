@@ -10,7 +10,9 @@ FIRE_DEG = 5.0
 ENGAGE_UNITS = 900.0
 OFF_LIMITS = -1
 KEY, KEY_SEEN_WITHIN = 11, 600.0  # object class, and how far off a key's place can be trusted
-BARREL, BLAST = 5, 128.0  # object class, and the damage of an exploding barrel, less one for each unit away
+BARREL, BLAST = 5, 128.0  # object class, and the damage of a barrel exploding right beside the player
+DOUBT = 16.0  # map units by which a barrel may be closer than it seems
+FIST = 64.0  # reach of a punch
 CENTRE = slice(COLUMNS // 2 - 4, COLUMNS // 2 + 4)
 REACH = 48  # press Use this close; the engine reaches 64, but distances are read a little short
 
@@ -27,14 +29,16 @@ class Pilot:
         self.t = 0
         self.goal, self.path, self.goal_kind = None, [], ""
         self.sent = []  # turn direction of the last few frames, still in flight
-        self.track, self.pushed = [], []
+        self.track, self.pushed, self.keys = [], [], set()
         self.unstick = 0
         self.engaged = 0
         self.ignore_until = 0
         self.door_tries = 0
-        self.at_wall, self.at_door = 0, 0
+        self.spent = {}  # frames spent close to each goal without success
+        self.dry = 0  # frames without a number for the ammunition: the fist is out
         self.use_until, self.use_again = -1, 0  # pressing Use on an opening door closes it, so press once and wait
         self.given_up = []
+        self.lost = False  # the believed position is off the map
         self.dodging = 0  # frames spent getting a barrel out of the line of fire
         self.stuck_doors = []  # where a door did not open
         self.through = None  # a door just opened: where from, which way, how far, and when to stop waiting for it
@@ -42,6 +46,9 @@ class Pilot:
     def step(self, pose, percept, hud):
         """One frame. Returns the set of keys to hold."""
         self.t += 1
+        if not (np.isfinite(pose).all() and self.world.holds(pose[:2])):
+            self.lost = True
+            return set()
         self.world.update(pose, percept["block"], percept["block_kind"], percept.get("block_sd"))
         if "slime" in percept:
             self.world.see_slime(pose, percept["slime"], percept["block"])
@@ -50,7 +57,8 @@ class Pilot:
                 self.world.see_barrel(self._place(pose, o))
             if o["cls"] == KEY and o["depth"] < KEY_SEEN_WITHIN:
                 self.world.see_key(self._place(pose, o))
-        self.track.append(np.array(pose[:2]))
+        self.world.miss_barrels(pose, percept["block"])
+        self.track = [*self.track[-60:], np.array(pose[:2])]
         if self.world.take_key(self.track[-1]):  # doors that would not open may open now
             self.stuck_doors, self.given_up, self.path = [], [], []
         self._feel(pose)
@@ -58,11 +66,12 @@ class Pilot:
         if keys is None:
             keys = self._travel(pose, percept)
         ahead = float(np.median(percept["block"][CENTRE]))
-        if USE in keys and ahead < 64:  # only the wall straight ahead has been tried
-            self.world.mark(self.world.tried, self.track[-1] + (ahead + 3) * np.array([np.cos(pose[2]), np.sin(pose[2])]))
+        if USE in keys and USE not in self.keys and ahead < 64:  # only the wall straight ahead has been tried
+            self.world.pressed(self.track[-1] + (ahead + 3) * np.array([np.cos(pose[2]), np.sin(pose[2])]))
         turn = (LEFT in keys) - (RIGHT in keys)
         self.sent = (self.sent + [turn])[-self.delay :]
-        self.pushed.append(self._push(pose[2], keys))
+        self.pushed = [*self.pushed[-60:], self._push(pose[2], keys)]
+        self.keys = keys
         return keys
 
     @staticmethod
@@ -77,8 +86,9 @@ class Pilot:
         for b in self.world.barrels:
             v = b - np.array(pose[:2])
             d = np.hypot(*v)
+            damage = BLAST - max(np.abs(v).max() - 16 - DOUBT, 0)  # the engine measures along the map axes, from the edge of the player
             off = wrap(np.arctan2(v[1], v[0]) - pose[2] - np.arctan((159.5 - foe["x"]) / 160))
-            if BLAST - d > 0.4 * health and d < foe["depth"] + 32 and (d < 24 or abs(off) < np.arctan(30 / d)):
+            if damage > max(0.4 * health, 1) and (d < 24 or abs(off) < np.arctan(30 / d)):
                 return off
         return None
 
@@ -114,7 +124,9 @@ class Pilot:
         return {LEFT if left > 0 else RIGHT}
 
     def _fight(self, pose, percept, hud):
-        foes = [o for o in percept["objects"] if o["cls"] < 5 and o["depth"] < ENGAGE_UNITS]
+        self.dry = self.dry + 1 if hud.get("ammo") is None else 0
+        reach = FIST if self.dry > 10 else ENGAGE_UNITS
+        foes = [o for o in percept["objects"] if o["cls"] < 5 and o["depth"] < reach]
         if not foes or self.t < self.ignore_until or hud.get("ammo") == 0:
             self.engaged = max(0, self.engaged - 2)
             return None
@@ -139,7 +151,7 @@ class Pilot:
         clusters, probes, reach, route = self.world.plan(pose)
         options = []
         for kinds, name, votes, bonus in (((EXIT, SWITCH), "switch", 6, -50), ((DOOR, LOCKED), "door", 3, 10)):
-            for xy in self.world.landmarks(kinds, votes, self.world.tried if name == "switch" else self.world.shut):
+            for xy in self.world.landmarks(kinds, votes, self.world.retry > self.world.t if name == "switch" else self.world.shut):
                 r = reach(xy)
                 if r and (name == "switch" or not self.world.been(xy)):
                     options.append((r[0] + bonus, name, xy, r[1]))
@@ -162,6 +174,15 @@ class Pilot:
             options = [(c - (25 if np.hypot(*(xy - self.goal)) < 80 else 0), n, xy, cell) for c, n, xy, cell in options]
         _, self.goal_kind, self.goal, cell = min(options, key=lambda o: o[0])
         self.path = route(cell)
+
+    def _stay(self, limit):
+        """Count one more frame at this goal. True once there have been more than `limit`; then the count starts again."""
+        at = (self.goal_kind, *(int(v) for v in self.world.cell(self.goal) // 3))
+        self.spent[at] = self.spent.get(at, 0) + 1
+        if self.spent[at] <= limit:
+            return False
+        del self.spent[at]
+        return True
 
     def _enter(self, xy, heading, ahead):
         """Having pressed Use on a door, plan to walk straight through it."""
@@ -187,7 +208,7 @@ class Pilot:
         if gone > far - 16 or self.t > end or (self.t > opened_by and ahead < 48 and gone < far - 64):
             if gone < far - 64:  # never got as far as the face of the door
                 door = start + (far - 60) * way
-                self.stuck_doors.append(door)
+                self.stuck_doors = [*self.stuck_doors[-30:], door]
                 if sum(np.hypot(*(door - q)) < 48 for q in self.stuck_doors) > 1:  # twice is enough
                     self.world.mark(self.world.shut, door, radius=4)
             elif gone > far - 16:  # the posts of this doorway look like doors too
@@ -229,7 +250,7 @@ class Pilot:
             keys = self._go_through(pose, percept, ahead)
             if keys is not None:
                 return keys
-        if self.t % 10 == 1 or not self.path:
+        if self.t % 10 == 1 or not self.path and (self.goal is not None or self.t % 5 == 0):
             self._choose(pose)
         if len(self.track) > 50 and np.hypot(*(self.track[-1] - np.array(self.track[-45]))) < 12 and self.t % 45 == 0:
             self.unstick = int(self.rng.integers(8, 20))
@@ -256,21 +277,20 @@ class Pilot:
             if self.goal_kind == "door":
                 if ahead < REACH:
                     self._use(kind, pose, ahead)
-                self.at_door += 1
-                if self.at_door > 240:  # eight seconds and still shut: only a wall, or locked
+                if self._stay(240):  # eight seconds and still shut: only a wall, or locked
                     self.world.mark(self.world.shut, self.goal, radius=2)
-                    self.path, self.at_door = [], 0
+                    self.path = []
         if self.goal_kind == "probe" and remaining < 72 or self.goal_kind == "key" and remaining < 90:
             aim = self.goal
         error = wrap(np.arctan2(*(aim - xy)[::-1]) - heading)
         if self.goal_kind in ("switch", "probe") and remaining < 100:
-            self.at_wall += 1
+            waited = self._stay(120)
             if ahead < REACH and abs(error) < np.radians(15) and self.t >= self.use_again:
                 self.use_until, self.use_again = self.t + 3, self.t + 15
-                self.path, self.at_wall = [], 0
-            elif self.at_wall > 120:  # cannot get in front of it
-                self.world.mark(self.world.tried, self.goal)
-                self.path, self.at_wall = [], 0
+                self.path = []
+            elif waited:  # cannot get in front of it
+                self.world.pressed(self.goal)
+                self.path = []
         spot = self.world.cell(xy + ahead * np.array([np.cos(heading), np.sin(heading)]))
         if kind in (DOOR, LOCKED) and ahead < 64 and self.world.shut[tuple(spot)]:
             kind = OFF_LIMITS
