@@ -624,6 +624,25 @@ class Keys(unittest.TestCase):
             p.step((0.0, 0.0, 0.0), view(900.0, [dict(self.KEY, depth=800.0)]), dict(health=100, ammo=50, armor=0))
         self.assertEqual(p.world.keys, [])
 
+    def test_a_locked_door_the_player_slid_along_is_offered_again_after_the_key(self):
+        """Seen at the red door of Chex Quest's E1M1: Use pressed 27 degrees off square on the locked door, and the player slid 125
+        units along its shut face. That counted as walked through, so with the key in hand the door was never gone for again."""
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        w, slid, passed, plain = p.world, (300.0, 0.0), (-300.0, 0.0), (0.0, 300.0)
+        for pose, kind in (((200.0, 0.0, 0.0), pilot.LOCKED), ((-200.0, 0.0, np.pi), pilot.LOCKED), ((0.0, 200.0, np.pi / 2), pilot.DOOR)):
+            for _ in range(5):
+                w.update(pose, np.full(len(COLUMN_X), 100.0), np.full(len(COLUMN_X), kind))
+        for start, turned, end in (((253.0, 0.0), 0.478, (303.0, 120.0)), ((-253.0, 0.0), np.pi, (-360.0, 10.0)), ((0.0, 253.0), 2.05, (-120.0, 303.0))):
+            p.t, p.through, p.goal, p.goal_kind, p.path = p.t + 100, None, None, "door", []
+            p._use(pilot.DOOR, (*start, turned), 47.0)
+            self.assertIsNone(p._go_through((*end, turned), view(38.0), 38.0))
+        w.stood[:] = False
+        for _ in range(3):
+            w.see_key((0.0, -200.0))
+        self.assertTrue(w.been(slid) and w.been(passed) and w.been(plain))
+        self.assertTrue(w.take_key((0.0, -200.0)))
+        self.assertEqual((w.been(slid), w.been(passed), w.been(plain)), (False, True, True))
+
     def test_picking_the_key_up_reopens_doors_that_stayed_shut(self):
         p = pilot.Pilot((0.0, 0.0, 0.0))
         for _ in range(30):
