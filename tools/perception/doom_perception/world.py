@@ -282,10 +282,10 @@ class World:
         self.dread = float(np.clip((SOUND / max(health, 1.0)) ** 2, 1.0, 16.0))
 
     @staticmethod
-    def _wade(slime):
-        """Extra cost of standing about on each cell, given their slime costs. The cell next to slime counts as slime: along a wall
-        the map often leaves a strip unmarked."""
-        return np.where(ndimage.grey_dilation(slime, size=(3, 3)) >= SLIME, WADE, 0.0)
+    def _wade(wet):
+        """Extra cost of standing about on each cell, given which are slime. The cell next to slime counts as slime: along a wall
+        the map often leaves a strip unmarked. Floor past a drop is dry."""
+        return np.where(ndimage.binary_dilation(wet, np.ones((3, 3))), WADE, 0.0)
 
     def plan(self, pose):
         """Frontier cells, walls to try, floor not yet walked, functions giving the cost of reaching a place and the route to it, and the
@@ -301,8 +301,9 @@ class World:
         search = MCP_Geometric(np.where(sub > 0, sub, -1))
         dist, _ = search.find_costs([tuple(start - lo)])
         unknown = np.abs(self.odds[lo[0] : hi[0], lo[1] : hi[1]]) < 0.2
-        slime = self._wet((slice(lo[0], hi[0]), slice(lo[1], hi[1])))
-        wade = self._wade(slime)
+        area = tuple(slice(a, b) for a, b in zip(lo, hi))
+        slime, wet = self._wet(area), self.slime[area] > 0.5
+        wade = self._wade(wet)
         frontier = np.isfinite(dist) & (sub - slime < 5) & ndimage.binary_dilation(unknown)
         labels, n = ndimage.label(frontier, np.ones((3, 3)))
         clusters = []
@@ -313,7 +314,6 @@ class World:
                 clusters.append((float(far.min()), len(cells), cells[np.argmin(far)] + lo))
 
         # Places to try for a door that was not recognised: beside a wall with unseen ground behind it, dead ends first.
-        area = tuple(slice(a, b) for a, b in zip(lo, hi))
         wall = self.odds[area] > 0.5
         behind = ndimage.uniform_filter(unknown.astype(np.float32), 19) > 0.2
         beside = np.isfinite(dist) & (sub > 0) & ndimage.binary_dilation(wall & behind & ~self.tried[area], iterations=2)
@@ -336,7 +336,7 @@ class World:
         # The closest dry floor, for a player standing in slime with nothing better to go to.
         dry = np.isfinite(dist) & (sub > 0) & (slime == 0) & (self.odds[area] < -0.4)
         ashore = []
-        if slime[tuple(start - lo)] > 0 and dry.any():
+        if wet[tuple(start - lo)] and dry.any():
             c = np.unravel_index(np.argmin(np.where(dry, dist, np.inf)), dist.shape)
             ashore.append((float(dist[c]), self.centre(np.array(c) + lo), np.array(c) + lo))
 

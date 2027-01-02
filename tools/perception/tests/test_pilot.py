@@ -495,6 +495,19 @@ class Map(unittest.TestCase):
         self.assertLess(cost, WADE)
         self.assertFalse((w.slime[cell[0] - 1 : cell[0] + 2, cell[1] - 1 : cell[1] + 2] > 0.5).any())
 
+    def test_floor_past_a_dry_drop_is_not_priced_as_slime_and_is_no_pool_to_get_out_of(self):
+        w, c = self.pool(False), N // 2
+        w.fall[c + 17 : c + 20, c - 4 : c + 5] = 3.0  # the far end lies below a drop; it is dry
+        w.odds[c + 20, c - 4 : c + 5] = 0.0  # unseen ground past it
+        for x in (-200.0, 18.5 * CELL):  # from the near half, and from below the drop
+            (cost, _, cell), = w.plan((x, 0.0, 0.0))[0]
+            self.assertLess(cost, WADE)
+            self.assertEqual(w.plan((x, 0.0, 0.0))[5], [])
+        w.fall[:, :] = 0.0
+        w.slime[c + 17 : c + 20, c - 4 : c + 5] = 3.0  # the same floor as slime
+        self.assertGreaterEqual(w.plan((-200.0, 0.0, 0.0))[0][0][0], WADE)
+        self.assertEqual(len(w.plan((18.5 * CELL, 0.0, 0.0))[5]), 1)
+
     def test_slime_costs_more_to_cross_as_health_falls_and_no_more_from_half_health_up(self):
         w = self.pool(True)
         wet = (N // 2 + 10, N // 2)
