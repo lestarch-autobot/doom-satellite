@@ -221,6 +221,20 @@ class Doors(unittest.TestCase):
             self.p._use(pilot.DOOR, (0.0, 0.0, 0.0), 50.0)
         self.assertTrue(self.p.world.shut[tuple(self.p.world.cell((54.0, 0.0)))])
 
+    def test_sliding_along_a_shut_door_is_not_walking_through_it(self):
+        """Seen at the red door of Chex Quest's E1M1: Use pressed 27 degrees off square on the locked door, then pushed along its face, about
+        125 units from (-311, -441). That counted as gone through, so the door was never gone for again with the key in hand."""
+        start, turned = np.array([-311.0, -441.0]), -0.478
+        for _ in range(2):
+            p = self.p
+            p.through, p.goal, p.path = None, np.array([-269.0, -463.0]), [np.array([-269.0, -463.0])]
+            p.t += 100
+            p._use(pilot.DOOR, (*start, turned), 47.0)
+            p.t += 46
+            self.assertIsNone(p._go_through((-185.0, -409.0, turned), view(38.0), 38.0))
+        self.assertFalse(p.world.used.any())
+        self.assertTrue(p.world.shut.any())
+
     def test_writes_off_a_shut_door_it_is_pressed_against(self):
         self.p.through = None
         for _ in range(2):

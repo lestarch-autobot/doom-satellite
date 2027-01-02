@@ -26,6 +26,7 @@ SLIME_CHECKED = 40  # points of the route looked at for slime each frame
 PEEK_FROM, PEEK_AT, PEEK_FRAMES, CREEP = 110.0, 26.0, 20, 5  # creep from this far off a drop to this close, look this long; one step in CREEP frames
 PEEKED_APART, MAX_PEEKED = 64.0, 32
 REACH = 48  # press Use this close; the engine reaches 64, but distances are read a little short
+ASIDE = 40.0  # further than this off the straight line through a door, the player did not walk through it but slid along its face
 
 
 def wrap(a):
@@ -331,9 +332,9 @@ class Pilot:
         """Keys for walking through a door that was just opened, or None when that is over."""
         start, way, far, opened_by, end = self.through
         xy, heading = np.array(pose[:2]), pose[2]
-        gone = (xy - start) @ way
+        gone, aside = (xy - start) @ way, abs((xy - start) @ (-way[1], way[0]))
         if gone > far - 16 or self.t > end or (self.t > opened_by and ahead < 48 and gone < far - 64):
-            if gone < far - 64:  # never got as far as the face of the door
+            if gone < far - 64 or aside > ASIDE:  # never got as far as the face of the door, or slid along it
                 door = start + (far - 60) * way
                 self.stuck_doors = [*self.stuck_doors[-30:], door]
                 if sum(np.hypot(*(door - q)) < 48 for q in self.stuck_doors) > 1:  # twice is enough
