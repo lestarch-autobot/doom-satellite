@@ -25,6 +25,7 @@ SCALD_EVERY = (24, 36)
 SLIME_CHECKED = 40  # points of the route looked at for slime each frame
 PEEK_FROM, PEEK_AT, PEEK_FRAMES, CREEP = 110.0, 26.0, 20, 5  # creep from this far off a drop to this close, look this long; one step in CREEP frames
 PEEKED_APART, MAX_PEEKED = 64.0, 32
+TURN_FRAMES, TURN_REST = 45, 30  # longest turn towards a blow from out of view, and the pause before the next
 REACH = 48  # press Use this close; the engine reaches 64, but distances are read a little short
 
 
@@ -75,6 +76,7 @@ class Pilot:
         self.health, self.armour, self.foe_seen, self.scalded = None, None, -FOE_GONE, -SCALD_EVERY[1] - 1
         self.peeked, self.looking = [], 0
         self.slime_known = False  # the route ahead is already known to cross slime
+        self.turning, self.turn_rest = 0, 0  # frames turned towards a blow, and when the next such turn may start
         self.through = None  # a door just opened: where from, which way, how far, and when to stop waiting for it
 
     def step(self, pose, percept, hud, frames=1):
@@ -122,6 +124,23 @@ class Pilot:
         x, y, a = pose
         left = thing["depth"] * (159.5 - thing["x"]) / 160
         return np.array([x + thing["depth"] * np.cos(a) - left * np.sin(a), y + thing["depth"] * np.sin(a) + left * np.cos(a)])
+
+    def _face(self, hud):
+        """Hit by an enemy out of view: the marine's face looks its way, so turn that way until it comes into view.
+
+        The face looks aside only for an attacker, never for a floor that hurts, and for about a second a hit.
+        Not in a game whose enemies only strike from close by: there _struck turns the player round, and two turns would fight.
+        """
+        look = hud.get("face")
+        wading = self.world.slime[tuple(self.world.cell(self.track[-1]))] > 0.5  # turning on the spot there costs health: walk out first
+        if look not in ("left", "right") or self.t < self.turn_rest or wading or self.close_foes:  # close_foes has its own turn, in _struck
+            self.turning = 0
+            return None
+        self.turning += 1
+        if self.turning > TURN_FRAMES:  # nothing came into view: rest, so that walking on is never blocked for long
+            self.turning, self.turn_rest = 0, self.t + TURN_REST
+            return None
+        return {LEFT if look == "left" else RIGHT}
 
     def _barrel_in_line(self, pose, foe, health):
         """How far left of the shot at this enemy a barrel is that would hurt the player badly, or None."""
@@ -171,7 +190,8 @@ class Pilot:
         foes = [o for o in percept["objects"] if o["cls"] < 5 and o["depth"] < reach]
         if not foes or self.t < self.ignore_until or hud.get("ammo") == 0:
             self.engaged = max(0, self.engaged - 2)
-            return None
+            return None if foes else self._face(hud)
+        self.turning = 0
         self.engaged += 1
         if self.engaged > 240:  # eight seconds without a result: move on, look again later
             self.engaged, self.ignore_until = 0, self.t + 150

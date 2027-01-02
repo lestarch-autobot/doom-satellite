@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from doom_perception.hud import FIELDS, Hud
+from doom_perception.hud import FACE, FIELDS, Hud
 
 
 def patch(value, width, offset):
@@ -17,6 +17,8 @@ def patch(value, width, offset):
 class StatusBar(unittest.TestCase):
     def setUp(self):
         lumps = [(b"STTNUM%d" % i, patch(100 + i, 11 if i == 1 else 14, -1 if i == 1 else 0)) for i in range(10)]
+        lumps += [(b"STFTL00", patch(50, 24, 0)), (b"STFTR00", patch(51, 24, 0)), (b"STFKILL0", patch(52, 24, 0))]
+        lumps += [(b"STFTL10", b"\0" * 4), (b"STFTR10", struct.pack("<4h", 24, 16, 0, 0)), (b"STFTL20", patch(53, 24, 400))]  # damaged
         body, table = b"", b""
         for name, data in lumps:
             table += struct.pack("<ii8s", 12 + len(body), len(data), name)
@@ -41,7 +43,17 @@ class StatusBar(unittest.TestCase):
                 self.assertEqual(self.read(name, text), int(text), (name, text))
 
     def test_no_status_bar(self):
-        self.assertEqual(self.hud.read(np.zeros((200, 320), np.uint8)), dict.fromkeys(FIELDS))
+        self.assertEqual(self.hud.read(np.zeros((200, 320), np.uint8)), dict.fromkeys([*FIELDS, "face"]))
+
+    def test_which_way_the_face_looks(self):
+        for colour, look in ((50, "left"), (51, "right"), (52, "ahead"), (60, None)):
+            frame = np.zeros((200, 320), np.uint8)
+            frame[FACE[1] : FACE[1] + 16, FACE[0] : FACE[0] + 24] = colour
+            self.assertEqual(self.hud.read(frame)["face"], look)
+
+    def test_a_damaged_face_picture_is_left_out_and_one_off_the_frame_never_matches(self):
+        self.assertEqual(len(self.hud.faces), 4)
+        self.assertIsNone(self.hud.read(np.full((200, 320), 53, np.uint8))["face"])
 
 
 if __name__ == "__main__":
