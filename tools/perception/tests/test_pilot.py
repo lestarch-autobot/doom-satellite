@@ -221,20 +221,6 @@ class Doors(unittest.TestCase):
             self.p._use(pilot.DOOR, (0.0, 0.0, 0.0), 50.0)
         self.assertTrue(self.p.world.shut[tuple(self.p.world.cell((54.0, 0.0)))])
 
-    def test_sliding_along_a_shut_door_is_not_walking_through_it(self):
-        """Seen at the red door of Chex Quest's E1M1: Use pressed 27 degrees off square on the locked door, then pushed along its face, about
-        125 units from (-311, -441). That counted as gone through, so the door was never gone for again with the key in hand."""
-        start, turned = np.array([-311.0, -441.0]), -0.478
-        for _ in range(2):
-            p = self.p
-            p.through, p.goal, p.path = None, np.array([-269.0, -463.0]), [np.array([-269.0, -463.0])]
-            p.t += 100
-            p._use(pilot.DOOR, (*start, turned), 47.0)
-            p.t += 46
-            self.assertIsNone(p._go_through((-185.0, -409.0, turned), view(38.0), 38.0))
-        self.assertFalse(p.world.used.any())
-        self.assertTrue(p.world.shut.any())
-
     def test_writes_off_a_shut_door_it_is_pressed_against(self):
         self.p.through = None
         for _ in range(2):
@@ -570,6 +556,23 @@ class Keys(unittest.TestCase):
         for _ in range(30):
             p.step((0.0, 0.0, 0.0), view(900.0, [dict(self.KEY, depth=800.0)]), dict(health=100, ammo=50, armor=0))
         self.assertEqual(p.world.keys, [])
+
+    def test_a_locked_door_counted_as_walked_through_is_offered_again_after_the_key(self):
+        """Seen at the red door of Chex Quest's E1M1: Use pressed 27 degrees off square on the locked door, and the player slid 125
+        units along its shut face. That counted as walked through, so with the key in hand the door was never gone for again."""
+        w, locked, plain = World(0.0, 0.0), (300.0, 0.0), (0.0, 300.0)
+        for pose, kind in (((200.0, 0.0, 0.0), pilot.LOCKED), ((0.0, 200.0, np.pi / 2), pilot.DOOR)):
+            for _ in range(5):
+                w.update(pose, np.full(len(COLUMN_X), 100.0), np.full(len(COLUMN_X), kind))
+        w.stood[:] = False
+        w.mark(w.used, (290.0, 40.0), radius=4)  # where the slide ended
+        w.mark(w.used, plain, radius=4)
+        for _ in range(3):
+            w.see_key((-200.0, 0.0))
+        self.assertTrue(w.been(locked))
+        self.assertTrue(w.take_key((-200.0, 0.0)))
+        self.assertFalse(w.been(locked))
+        self.assertTrue(w.been(plain))
 
     def test_picking_the_key_up_reopens_doors_that_stayed_shut(self):
         p = pilot.Pilot((0.0, 0.0, 0.0))
