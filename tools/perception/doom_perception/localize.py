@@ -186,7 +186,7 @@ class Localizer:
             h += ((LEFT in down) - (RIGHT in down)) * (1 if age < SLOW_TURN_TICS else 4 if run else 2)
             a = self.a0 + h * TURN
             c, s = np.cos(a), np.sin(a)
-            push = np.array([forward * c - left * s, forward * s + left * c]) * (not g.air)
+            push = np.array([forward * c - left * s, forward * s + left * c]) * (not (g.air and air))  # the tic after landing starts on the ground
             f = 1.0 if air else FRICTION
             v, free = v + push, (free + push) * f
             moved = moved + v
