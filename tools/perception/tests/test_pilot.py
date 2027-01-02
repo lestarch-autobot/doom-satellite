@@ -238,6 +238,55 @@ class TurnToABlow(unittest.TestCase):
         self.assertLessEqual(max(map(len, runs)), pilot.TURN_FRAMES)
         self.assertGreaterEqual(held.count(False), 3 * pilot.TURN_REST)
 
+    def test_blows_that_keep_coming_do_not_hold_the_player(self):
+        """One hit a second from an enemy that never comes into view: the face looks aside most of the time. Also with dropped pictures."""
+        for frames in (1, 2, 3):
+            p, turns, was, ended = pilot.Pilot((0.0, 0.0, 0.0)), 0, 0, None
+            for i in range(1800 // frames):
+                look = "left" if i * frames % 30 < 20 else None
+                p.step((0.0, 0.0, 0.0), view(400.0), dict(health=80, ammo=50, armor=0, face=look), frames)
+                if p.turning and not was:  # a turn begins: the last one ended long enough ago, however it ended
+                    turns += 1
+                    self.assertTrue(ended is None or p.drawn - ended >= pilot.TURN_REST)
+                if was and not p.turning:
+                    ended = p.drawn
+                was = p.turning
+            self.assertGreater(turns, 2)
+
+    def test_a_turn_on_the_spot_is_not_taken_for_being_stuck(self):
+        """Standing still for a turn that found nothing starts no random move; still standing TURN_SETTLE pictures after it does, at once."""
+        hud = dict(health=80, ammo=50, armor=0)
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        p.goal, p.path = np.array([500.0, 0.0]), [np.array([500.0, 0.0])]
+        moved = lambda i: (2.0 * min(i, 100), 0.0, 0.0)  # walks, then stands: first for the turn, then against a wall
+        for i in range(100):
+            p.step(moved(i), view(400.0), hud)
+        self.assertEqual(p.unstick, 0)
+        while p.turning or p.t == 100:
+            p.step(moved(p.t), view(400.0), dict(hud, face="left"))
+        ended = p.drawn
+        self.assertTrue(p.unchecked)
+        while p.drawn < ended + pilot.TURN_SETTLE:
+            self.assertEqual(p.unstick, 0)
+            p.step(moved(p.t), view(400.0), dict(hud, face="left"))
+            self.assertEqual(p.turning, 0)
+        p.step(moved(p.t), view(400.0), hud)  # the check comes back, and finds the player not moving
+        self.assertFalse(p.unchecked)
+        self.assertGreater(p.unstick, 0)
+
+    def test_no_second_turn_before_the_stuck_check_has_run(self):
+        """With two of three pictures dropped the rest is over in fewer frames than the stuck check waits for."""
+        p, turns, was, began = pilot.Pilot((0.0, 0.0, 0.0)), 0, 0, 0
+        for _ in range(600):
+            unchecked = p.unchecked
+            p.step((0.0, 0.0, 0.0), view(400.0), dict(health=80, ammo=50, armor=0, face="right"), 3)
+            if p.turning and not was:
+                turns, began = turns + 1, p.drawn
+                self.assertFalse(unchecked)
+            self.assertFalse(p.turning and p.drawn - began >= pilot.TURN_FRAMES)  # the turn's length is counted in the game's pictures too
+            was = p.turning
+        self.assertGreater(turns, 2)
+
     def test_no_turn_where_the_close_enemy_rule_turns(self):
         """Chex Quest: _struck turns the player round, always left. The face must neither start a second turn nor change that one."""
         def fly(faces):

@@ -25,7 +25,8 @@ SCALD_EVERY = (24, 36)
 SLIME_CHECKED = 40  # points of the route looked at for slime each frame
 PEEK_FROM, PEEK_AT, PEEK_FRAMES, CREEP = 110.0, 26.0, 20, 5  # creep from this far off a drop to this close, look this long; one step in CREEP frames
 PEEKED_APART, MAX_PEEKED = 64.0, 32
-TURN_FRAMES, TURN_REST = 45, 30  # longest turn towards a blow from out of view, and the pause before the next
+TURN_FRAMES, TURN_REST = 45, 150  # pictures the game draws: the longest turn towards a blow from out of view, and the pause after one that found no enemy
+TURN_SETTLE = 90  # pictures after such a turn in which standing still is no sign of being stuck: the turn was made on the spot
 REACH = 48  # press Use this close; the engine reaches 64, but distances are read a little short
 
 
@@ -76,7 +77,8 @@ class Pilot:
         self.health, self.armour, self.foe_seen, self.scalded = None, None, -FOE_GONE, -SCALD_EVERY[1] - 1
         self.peeked, self.looking = [], 0
         self.slime_known = False  # the route ahead is already known to cross slime
-        self.turning, self.turn_rest = 0, 0  # frames turned towards a blow, and when the next such turn may start
+        self.turning, self.turn_rest = 0, 0  # pictures drawn while turning towards a blow, and the picture from which the next such turn may start
+        self.settle, self.unchecked = (0, 0), False  # no stuck check before this picture and this frame; and none has been made since the last such turn
         self.through = None  # a door just opened: where from, which way, how far, and when to stop waiting for it
 
     def step(self, pose, percept, hud, frames=1):
@@ -104,7 +106,7 @@ class Pilot:
         if self.close_foes:
             self._struck(percept, hud)
         self._scalded(percept, hud)
-        keys = self._fight(pose, percept, hud)
+        keys = self._fight(pose, percept, hud, frames)
         if keys is None and self.t < self.turn_round:
             keys = {LEFT}
         if keys is None:
@@ -125,20 +127,25 @@ class Pilot:
         left = thing["depth"] * (159.5 - thing["x"]) / 160
         return np.array([x + thing["depth"] * np.cos(a) - left * np.sin(a), y + thing["depth"] * np.sin(a) + left * np.cos(a)])
 
-    def _face(self, hud):
+    def _face(self, hud, frames):
         """Hit by an enemy out of view: the marine's face looks its way, so turn that way until it comes into view.
 
         The face looks aside only for an attacker, never for a floor that hurts, and for about a second a hit.
+        A turn ends when an enemy comes into view, when the face looks aside no longer, or after TURN_FRAMES pictures. Without an
+        enemy in view the next turn waits TURN_REST pictures, and until the stuck check in _travel has run again.
         Not in a game whose enemies only strike from close by: there _struck turns the player round, and two turns would fight.
         """
         look = hud.get("face")
         wading = self.world.slime[tuple(self.world.cell(self.track[-1]))] > 0.5  # turning on the spot there costs health: walk out first
-        if look not in ("left", "right") or self.t < self.turn_rest or wading or self.close_foes:  # close_foes has its own turn, in _struck
-            self.turning = 0
+        if self.close_foes:  # it has its own turn, in _struck
             return None
-        self.turning += 1
-        if self.turning > TURN_FRAMES:  # nothing came into view: rest, so that walking on is never blocked for long
-            self.turning, self.turn_rest = 0, self.t + TURN_REST
+        aside = look in ("left", "right") and not wading
+        if self.turning == 0 and (not aside or self.drawn < self.turn_rest or self.unchecked):
+            return None
+        self.turning += frames
+        if not aside or self.turning > TURN_FRAMES:  # no enemy came into view: walk on, whatever the face shows, so that no run of blows holds the player
+            self.turning, self.turn_rest = 0, self.drawn + TURN_REST
+            self.settle, self.unchecked = (self.drawn + TURN_SETTLE, self.t + 45), True  # the check looks 45 frames back, and those must not hold the turn
             return None
         return {LEFT if look == "left" else RIGHT}
 
@@ -184,13 +191,13 @@ class Pilot:
             return set()
         return {LEFT if left > 0 else RIGHT}
 
-    def _fight(self, pose, percept, hud):
+    def _fight(self, pose, percept, hud, frames=1):
         self.dry = self.dry + 1 if hud.get("ammo") is None else 0
         reach = FIST if self.dry > 10 else ENGAGE_UNITS
         foes = [o for o in percept["objects"] if o["cls"] < 5 and o["depth"] < reach]
         if not foes or self.t < self.ignore_until or hud.get("ammo") == 0:
             self.engaged = max(0, self.engaged - 2)
-            return None if foes else self._face(hud)
+            return None if foes else self._face(hud, frames)
         self.turning = 0
         self.engaged += 1
         if self.engaged > 240:  # eight seconds without a result: move on, look again later
@@ -403,7 +410,11 @@ class Pilot:
                 return keys
         if self.t % 10 == 1 or not self.path and (self.goal is not None or self.t % 5 == 0) or self._slime_ahead(xy):
             self._choose(pose)
-        if len(self.track) > 50 and np.hypot(*(self.track[-1] - np.array(self.track[-45]))) < 12 and self.t % 45 == 0:
+        # A turn to a blow that found nothing was made on the spot, and that is not being stuck. The check is put off, then made at once, so a wall is
+        # pressed for no more than TURN_SETTLE pictures after the turn when no picture is missed.
+        check = (self.t % 45 == 0 or self.unchecked) and self.drawn >= self.settle[0] and self.t >= self.settle[1]
+        self.unchecked = self.unchecked and not check
+        if check and len(self.track) > 50 and np.hypot(*(self.track[-1] - np.array(self.track[-45]))) < 12:
             self.unstick = int(self.rng.integers(8, 20))
             self.unstick_keys = set(
                 [(DOWN, LEFT), (DOWN, RIGHT), (UP, STRAFE_L), (UP, STRAFE_R), (STRAFE_L, LEFT), (STRAFE_R, RIGHT)][self.rng.integers(6)]
