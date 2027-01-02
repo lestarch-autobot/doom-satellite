@@ -28,6 +28,7 @@ LEVEL = np.arange(160.0, SEE_HIT, 12.0)  # distances at which floor in view with
 HIDDEN = 12  # points voted on along the hidden part of a pit
 UNTRODDEN = 160.0  # floor further than this from everywhere the player has stood is worth walking over
 MIN_SHARE = 0.25  # share of the looks at a wall that must call it a door or switch before it counts as one
+NEAR_LOCKED = 5  # cells: a walked-through mark this close to a locked door is that door's
 
 
 class World:
@@ -386,7 +387,8 @@ class World:
         """The player is standing at this place: any key here is now carried. True if there was one.
 
         The picture does not say which door a key fits, so every door that stayed shut is worth another try,
-        and so is every door the player stood at without going through.
+        and so is every door the player stood at without going through. So is a door drawn as locked that counts as
+        walked through: sliding along its shut face looks the same to the pilot as walking through it.
         """
         left = [k for k in self.keys if np.hypot(*(k[0] - xy)) >= KEY_TAKEN or k[1] < KEY_SIGHTINGS]
         if len(left) == len(self.keys):
@@ -394,6 +396,9 @@ class World:
         self.keys = left
         self.shut[:] = False
         self.stood[:] = False
+        area = self._seen()
+        locked = self._is((LOCKED,), 1.0, area) & (self.kinds[LOCKED][area] > self.kinds[DOOR][area])
+        self.used[area][ndimage.maximum_filter(locked, 2 * NEAR_LOCKED + 1)] = False
         return True
 
     def forget_key(self, xy):
