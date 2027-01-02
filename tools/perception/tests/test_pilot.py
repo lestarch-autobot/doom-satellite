@@ -370,10 +370,8 @@ class Map(unittest.TestCase):
         p.step((0.0, 0.0, 0.0), view(), dict(health=97, ammo=50, armor=0))  # not a step slime takes
         p.step((0.0, 0.0, 0.0), view(), dict(health=None, ammo=50, armor=0))  # an unread number changes nothing
         self.assertLessEqual(p.world.slime[here], 0)
-        foe = dict(cls=2, depth=300.0, x=40.0, width=30.0)
-        p.step((0.0, 0.0, 0.0), view(objects=[foe]), dict(health=92, ammo=50, armor=0))  # an enemy is there to blame
-        self.assertLessEqual(p.world.slime[here], 0)
-        for _ in range(pilot.FOE_GONE + 1):
+        p.step((0.0, 0.0, 0.0), view(), dict(health=92, ammo=50, armor=0))
+        for _ in range(pilot.SCALD_EVERY[1] + 1):
             p.step((0.0, 0.0, 0.0), view(), dict(health=92, ammo=50, armor=0))
         p.step((0.0, 0.0, 0.0), view(), dict(health=87, ammo=50, armor=0))
         self.assertLessEqual(p.world.slime[here], 0)  # once, with no slime seen near: as likely a shot from out of view
@@ -385,6 +383,21 @@ class Map(unittest.TestCase):
             p.step((0.0, 0.0, 0.0), view(), dict(health=82, ammo=50, armor=0))
         p.step((0.0, 0.0, 0.0), view(), dict(health=77, ammo=50, armor=0))  # and again 28 pictures on: 32 tics at 35 a second
         self.assertGreater(p.world.slime[here], 0.5)
+
+    def test_an_enemy_in_sight_speaks_against_slime_only_while_the_armour_is_unread(self):
+        foe = dict(cls=2, depth=300.0, x=40.0, width=30.0)
+        for armour, learned in ((0, True), (None, False)):
+            p = pilot.Pilot((0.0, 0.0, 0.0))
+            for health in (100, 95, 90, 85):  # the floor's beat, an enemy in the picture all the while
+                for _ in range(32):
+                    p.step((0.0, 0.0, 0.0), view(objects=[foe]), dict(health=health, ammo=50, armor=armour))
+            self.assertEqual(bool(p.world.slime[tuple(p.world.cell((0.0, 0.0)))] > 0.5), learned)
+        p = pilot.Pilot((0.0, 0.0, 0.0))
+        p.step((0.0, 0.0, 0.0), view(objects=[foe]), dict(health=100, ammo=50, armor=None))
+        for health in (100, 95, 90, 85):  # armour unread, and the enemy last seen 60 of the game's pictures ago, most of them missed
+            for _ in range(8):
+                p.step((0.0, 0.0, 0.0), view(), dict(health=health, ammo=50, armor=None), 4)
+        self.assertGreater(p.world.slime[tuple(p.world.cell((0.0, 0.0)))], 0.5)
 
     def test_a_floor_s_blow_is_told_by_the_game_s_armour_rule(self):
         for health, armour, now, floor in [

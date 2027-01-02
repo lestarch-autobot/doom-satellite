@@ -264,20 +264,22 @@ class Pilot:
         return True
 
     def _scalded(self, percept, hud):
-        """Health lost in the steps a damaging floor takes, with nothing in sight to blame: the player may stand in slime it did not see.
+        """Health lost in the steps a damaging floor takes: the player may stand in slime it did not see.
 
-        A shot from an enemy out of view takes the same amounts. So a second sign is asked for: slime seen close by, or the loss
-        before this one coming at the beat a damaging floor keeps.
+        A second sign is asked for: slime seen close by, or the loss before this one coming at the beat a damaging floor keeps.
+        With the armour read before and after, hardly any hit of an enemy's passes for a floor's, so an enemy in sight does not
+        speak against it: the network often sees one that is not there. With the armour unread, none may have been seen lately.
         """
         if any(o["cls"] in FOES for o in percept["objects"]):
-            self.foe_seen = self.t
+            self.foe_seen = self.drawn
         health, before, armour = hud.get("health"), self.health, self.armour
         self.armour = hud.get("armor")
         if health is None:
             return
         self.health = health
         self.world.health(health)
-        if before is not None and floor_took(before - health, armour, self.armour) and self.t - self.foe_seen > FOE_GONE:
+        alone = None not in (armour, self.armour) or self.drawn - self.foe_seen > FOE_GONE
+        if before is not None and floor_took(before - health, armour, self.armour) and alone:
             since, self.scalded = self.drawn - self.scalded, self.drawn
             if SCALD_EVERY[0] <= since <= SCALD_EVERY[1] or self.world.slime_near(self.track[-1]):
                 self.world.wet(self.track[-1])
