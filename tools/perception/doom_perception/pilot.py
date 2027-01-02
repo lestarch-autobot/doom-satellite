@@ -25,6 +25,7 @@ SCALD_EVERY = (24, 36)
 SLIME_CHECKED = 40  # points of the route looked at for slime each frame
 PEEK_FROM, PEEK_AT, PEEK_FRAMES, CREEP = 110.0, 26.0, 20, 5  # creep from this far off a drop to this close, look this long; one step in CREEP frames
 PEEKED_APART, MAX_PEEKED = 64.0, 32
+THROUGH_WITHIN = 60  # degrees between the way the player faces and the way through a door, past which the map must mean another wall
 REACH = 48  # press Use this close; the engine reaches 64, but distances are read a little short
 
 
@@ -316,18 +317,30 @@ class Pilot:
         return fresh
 
     def _enter(self, xy, heading, ahead):
-        """Having pressed Use on a door, plan to walk straight through it."""
-        square = np.round(heading / (np.pi / 2)) * np.pi / 2
-        way = square if abs(wrap(heading - square)) < np.radians(25) else heading
+        """Having pressed Use on a door, plan to walk straight through it: square to the door, whichever way the player faced.
+
+        Seen at the red door of Chex Quest's E1M1: the player came along the wall, pressed Use 30 to 40 degrees off square, and walked
+        on the way it faced. That led along the wall, and far enough along it the door counted as walked through, open or not.
+        """
+        door = self.goal_kind == "door" and self.goal is not None
+        facing = np.array([np.cos(heading), np.sin(heading)])
+        along = self.world.wall_along(self.goal if door else xy + ahead * facing)
+        way = heading
+        if along is not None and abs(facing @ along) < np.sin(np.radians(THROUGH_WITHIN)):  # else the map shows some other wall
+            across = np.array([along[1], -along[0]])
+            way = np.arctan2(*(across * np.sign(facing @ across))[::-1])
+        square = np.round(way / (np.pi / 2)) * np.pi / 2
+        way = square if abs(wrap(way - square)) < np.radians(25) else way  # the map has no wall here: as the player faces
+        ahead = ahead * np.cos(wrap(heading - way))  # to the face of the door, measured square to it
         way = np.array([np.cos(way), np.sin(way)])
         ahead_of = np.array(self.path).reshape(-1, 2) - xy
         beyond = (ahead_of @ way > ahead + 8) & (np.hypot(*(ahead_of - np.outer(ahead_of @ way, way)).T) < 40)
         if self.goal_kind != "door" and not beyond[:12].any():
             return  # the route does not lead through it
-        if self.goal_kind == "door" and self.goal is not None:  # line up with the middle of the door
+        if door:  # through the middle of the door
             off = self.goal - xy
             off = off - (off @ way) * way
-            if np.hypot(*off) < 40:
+            if np.hypot(*off) < 90:
                 xy = xy + off
         self.through = (xy, way, ahead + 64, self.t + 75, self.t + 240)
 

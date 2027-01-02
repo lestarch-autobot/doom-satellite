@@ -230,6 +230,43 @@ class Doors(unittest.TestCase):
             self.assertIsNone(self.p._go_through((36.0, 0.0, 0.0), view(16.0), 16.0))
         self.assertTrue(self.p.world.shut[tuple(self.p.world.cell((56.0, 0.0)))])
 
+    def wall(self, recess=0.0):
+        """A wall across x = 56 to 72 with a door in it from y = -64 to 64, set back by `recess`."""
+        w = self.p.world
+        for y in np.arange(-200.0, 201.0, 16.0):
+            at = tuple(w.cell((64.0 + recess * (abs(y) < 64), y)))
+            w.odds[at], w.looks[at] = 4, 10
+            w.kinds[pilot.DOOR][at] = 10 * (abs(y) < 64)
+        self.p.through, self.p.goal = None, np.array([64.0, 0.0])
+
+    def test_walks_square_through_a_recessed_door_it_pressed_use_on_at_an_angle(self):
+        self.wall(recess=16.0)
+        for degrees in (30, 35, 40):
+            turned = np.radians(degrees)
+            self.p.t, self.p.through = self.p.t + 100, None
+            self.p._use(pilot.DOOR, (10.0, -30.0, turned), 46.0 / np.cos(turned))
+            start, way, far = self.p.through[:3]
+            np.testing.assert_allclose((*start, *way, far), (10.0, 0.0, 1.0, 0.0, 46.0 + 64.0), atol=1e-6)
+        self.assertIn(env.RIGHT, self.p._go_through((10.0, -30.0, turned), view(60.0), 60.0))  # turns to face it
+        self.assertFalse(self.p.world.been((64.0, 0.0)))
+        self.assertIsNone(self.p._go_through((110.0, 0.0, 0.0), view(300.0), 300.0))
+        self.assertTrue(self.p.world.been((64.0, 0.0)))
+
+    def test_sliding_along_the_wall_beside_a_shut_door_is_not_walking_through_it(self):
+        self.wall()
+        turned, self.p.t = np.radians(35), self.p.t + 100
+        self.p._use(pilot.DOOR, (10.0, -30.0, turned), 46.0 / np.cos(turned))
+        self.p.t += 100
+        self.assertIsNone(self.p._go_through((40.0, 150.0, turned), view(20.0), 20.0))  # 180 units along the wall
+        self.assertFalse(self.p.world.been((64.0, 0.0)) or self.p.world.used.any())
+
+    def test_a_door_entered_square_counts_as_walked_through_though_the_player_veers_past_it(self):
+        self.wall()
+        self.p.t += 100
+        self.p._use(pilot.DOOR, (10.0, 0.0, 0.0), 46.0)
+        self.assertIsNone(self.p._go_through((110.0, 55.0, 0.6), view(300.0), 300.0))
+        self.assertTrue(self.p.world.been((64.0, 0.0)))
+
     def test_ignores_a_door_the_route_does_not_lead_through(self):
         self.p.through, self.p.goal_kind, self.p.path = None, "explore", [np.array([-40.0, 0.0]), np.array([-80.0, 0.0])]
         self.p.t += 100

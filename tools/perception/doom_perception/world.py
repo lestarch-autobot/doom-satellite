@@ -359,6 +359,20 @@ class World:
         c = self.cell(xy)
         grid[max(c[0] - radius, 0) : c[0] + radius + 1, max(c[1] - radius, 0) : c[1] + radius + 1] = value
 
+    def wall_along(self, xy, radius=6):
+        """Unit vector along the wall at this place: along the door there, else along whatever blocks. None if that is no line."""
+        c = self.cell(xy)
+        area = tuple(slice(max(i - radius, 0), i + radius + 1) for i in c)
+        solid = self.odds[area] > 0.3
+        for cells in (solid & self._is((DOOR, LOCKED), 3, area), solid):
+            at = np.argwhere(cells) + [a.start for a in area] - c
+            at = at[np.hypot(*at.T) <= radius]
+            if len(at) >= 3:
+                spread, axes = np.linalg.eigh(np.cov(at.T))
+                if spread[1] > 4 * spread[0] + 0.1:
+                    return axes[:, 1]
+        return None
+
     def see_key(self, xy):
         """Remember a key seen lying at this place. Sightings close together are one key, placed at their average."""
         xy = np.asarray(xy, float)
